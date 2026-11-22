@@ -366,3 +366,14 @@ class StatusDoTimeFrila(unittest.TestCase):
         tela = "● Ran (ls)\n\n──────────────────────────────\n>\n──────────────────────────────\n? for shortcuts      Gemini 3.8 Flash · high\n"
         r = leitor.ler_tela(tela, "agy")
         self.assertEqual((r["leitura"], r["sessao_5h_pct"], r["modelo"]), ("ok", None, "Gemini 3.8 Flash (High)"))
+
+    def test_agy_rodape_ocupado_esc_to_cancel(self):
+        tela = "● Ran (ls)\n\n──────────────────────────────\n>\n──────────────────────────────\nesc to cancel      Gemini 3.8 Flash · high\n"
+        r = leitor.ler_tela(tela, "agy")
+        self.assertEqual((r["leitura"], r["estado"], r["modelo"]), ("ok", "trabalhando", "Gemini 3.8 Flash (High)"))
+
+    def test_agy_rodape_com_tarefa_em_segundo_plano(self):
+        # O agy acrescenta "· 1 task(s) · /tasks" depois do esforço quando há tarefa em segundo plano.
+        tela = "● Ran (ls)\n\n──────────────────────────────\n>\n──────────────────────────────\n? for shortcuts      Gemini 3.8 Flash · high · 1 task(s) · /tasks\n"
+        r = leitor.ler_tela(tela, "agy")
+        self.assertEqual((r["leitura"], r["modelo"]), ("ok", "Gemini 3.8 Flash (High)"))

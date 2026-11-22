@@ -13,6 +13,8 @@ Uso:
                                             a recomendação é a resposta que o Nick Fury daria e
                                             aparece discreta embaixo da pergunta (obrigatória)
   painel-pendencia --adicionar "<texto>"    põe no fim das ações (até 280 caracteres); --acao é o mesmo
+  painel-pendencia --adicionar "<texto>" --recomendacao "<parecer>"
+                                            mostra o parecer abaixo da ação, como nas perguntas
   painel-pendencia --adicionar "<texto>" --arquivo <caminho>
                                             cria a ação já com o passo a passo do arquivo
   painel-pendencia --passos <n> --arquivo <caminho>
@@ -86,7 +88,7 @@ def listar(pendencias):
         conta = "" if eh_pergunta(p) else " [%s]" % ("%d passo%s" % (len(passos), "" if len(passos) == 1 else "s")
                                                       if passos else "sem passos")
         print("%d. %s%s%s" % (n, marca, p.get("texto", ""), conta))
-        if eh_pergunta(p) and p.get("recomendacao"):
+        if p.get("recomendacao"):
             print("   recomendação: %s" % p["recomendacao"])
 
 
@@ -148,8 +150,8 @@ def main():
         print(__doc__.strip())
         return 0
 
-    if args.recomendacao is not None and args.pergunta is None:
-        raise comum.ErroDeEntrada("--recomendacao só vale com --pergunta.")
+    if args.recomendacao is not None and args.pergunta is None and args.adicionar is None:
+        raise comum.ErroDeEntrada("--recomendacao só vale com --pergunta ou --adicionar.")
     if args.arquivo is not None and args.adicionar is None and args.passos is None:
         raise comum.ErroDeEntrada("--arquivo só vale com --adicionar ou --passos.")
     if args.limpar and args.passos is None:
@@ -169,6 +171,7 @@ def main():
         if tipo == "pergunta":
             if not (args.recomendacao or "").strip():
                 raise comum.ErroDeEntrada("--pergunta pede --recomendacao: a resposta que você daria.")
+        if args.recomendacao is not None:
             recomendacao = comum.limpar_texto(args.recomendacao, comum.MAX_PENDENCIA, "--recomendacao")
         passos = ler_arquivo_de_passos(args.arquivo) if args.arquivo is not None else None
 

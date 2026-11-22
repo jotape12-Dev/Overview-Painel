@@ -1,30 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Cota das contas pela CLI de cada ferramenta, sem token de IA e sem mandar tecla a terminal nenhum.
+"""Cota das contas, lida do que o próprio Maestri já mediu (lib/maestri_uso.py), sem rodar CLI nenhuma.
 
-É o modelo do dashboard de cotas de fbtostadev (pasta cotas/, licença MIT, origem em cotas/ORIGEM.txt).
-Em vez de ler a status line das telas ou de digitar /usage num terminal parado (a sonda), o coletor
-pergunta à própria CLI, por um comando administrativo que não gera texto e não gasta cota:
-  - Codex: `codex app-server` com `account/read` e `account/rateLimits/read`; entre consultas, um
-    leitor passivo acompanha os `token_count` das sessões em CODEX_HOME/sessions;
-  - Claude Code: `claude auth status --json` e `claude -p /usage --output-format stream-json`, que
-    devolve sessão, semanal geral e a semanal por modelo (a do Fable);
-  - Antigravity: `agy -p /quota --output-format json`, uma vez por máquina a cada 20 minutos: a CLI
-    só consulta a conta ativa no Keychain, e o e-mail que ela registra no log diz de quem é o
-    resultado. As outras contas do Antigravity continuam com a leitura das telas.
-As contas vêm dos processos dos terminais do canvas (MAESTRI_TERMINAL_ID no ambiente de cada um),
-agrupadas por diretório de login e e-mail. Cada conta sabe quais terminais a usam: é por aí que
-ela vira os grupos de cota do painel (vingadores.json, grupo_cota).
-
-Este módulo só adapta o original ao painel: liga a descoberta ao canvas do mapa (vingadores.json,
-"workspace"), traduz o resultado para as leituras de cota por grupo (lib/cotas.py, o mesmo lugar
-em que a sonda entra) e monta os cards da página.
+Nenhum comando `claude`, `codex` ou `agy` é executado aqui: as consultas por CLI abriam Keychain e login do
+Google. Este módulo só traduz a foto de contas (formato do dashboard de cotas de fbtostadev, pasta cotas/,
+licença MIT, origem em cotas/ORIGEM.txt) para as leituras de cota por grupo (lib/cotas.py, o mesmo lugar em
+que a sonda entra) e para os cards da página.
 """
 import json
-import os
-import subprocess
 import sys
-import tempfile
-import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -34,7 +17,7 @@ if str(RAIZ / "cotas") not in sys.path:
     sys.path.insert(0, str(RAIZ / "cotas"))
 
 import backend      # noqa: E402  (cotas/backend.py, de fbtostadev)
-import discovery    # noqa: E402  (cotas/discovery.py)
+import maestri_uso  # noqa: E402  (lib/maestri_uso.py)
 
 FERRAMENTA = {"codex": "codex", "claude": "claude", "antigravity": "agy"}       # harness -> ferramenta do mapa
 NOME = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
@@ -43,331 +26,41 @@ POOL_DO_SUFIXO = (("Gemini", "gemini"), ("Claude/GPT", "3p"))    # grupo do pain
 JANELA_MIN = {"5h": 300, "semana": 10080}
 
 
-# ---------------------------------------------------------------- descoberta
-
-class DescobertaDoCanvas(discovery.MaestriDiscovery):
-    """Os terminais do canvas com o nome do mapa, e não o canvas ativo: o dono do painel alterna entre canvases
-    (Equipe e Outro), e o painel é de um só. Sem nome, ou nome não encontrado, vale o canvas ativo."""
-
-    def __init__(self, nome_do_canvas, root=None, process_reader=discovery.read_processes):
-        super().__init__(root, process_reader)
-        self.nome_do_canvas = nome_do_canvas
-
-    def id_do_canvas(self):
-        if self.nome_do_canvas:
-            for arquivo in sorted((self.root / "workspaces").glob("*/workspace.json")):
-                try:
-                    payload = json.loads(arquivo.read_text())["payload"]
-                except (OSError, ValueError, KeyError, TypeError):
-                    continue
-                if payload.get("name") == self.nome_do_canvas:
-                    return arquivo.parent.name
-        return json.loads((self.root / "app-state.json").read_text())["payload"]["activeWorkspaceId"]
-
-    def __call__(self):
-        workspace_id = self.id_do_canvas()
-        if not isinstance(workspace_id, str) or Path(workspace_id).name != workspace_id or workspace_id in (".", ".."):
-            raise ValueError("invalid workspace id")
-        payload = json.loads((self.root / "workspaces" / workspace_id / "workspace.json").read_text())["payload"]
-        terminais = []
-        for node in payload["nodes"]:
-            terminal = node.get("content", {}).get("terminal", {}).get("_0")
-            if terminal:
-                terminais.append(terminal)
-        contas = juntar_terminais_da_mesma_casa(discovery.discover_accounts(terminais, self.process_reader()))
-        self.workspace = {"id": workspace_id, "name": payload["name"], "path": payload.get("workingDirectory")}
-        return contas
-
-
-def juntar_terminais_da_mesma_casa(contas):
-    """Uma casa do Antigravity (HOME) é um login só. A descoberta lê o e-mail do log de autenticação que o
-    processo tem aberto; o agy reaberto sem novo login não tem esse log, saía sem e-mail e virava um segundo
-    card da mesma conta ("sem dados"). Ele entra no card do irmão da mesma casa que provou o e-mail, desde que
-    a casa tenha um e-mail só. Sem irmão que prove, continua como está (a descoberta não adivinha)."""
-    provadas = {}
-    for c in contas:
-        if c.harness == "antigravity" and c.account_dir and c.email:
-            provadas.setdefault(c.account_dir, []).append(c)
-    resultado = []
-    for c in contas:
-        if c.harness == "antigravity" and c.account_dir and not c.email:
-            irmaos = provadas.get(c.account_dir, [])
-            if len({i.email for i in irmaos}) == 1:
-                irmaos[0].terminals = sorted(set(irmaos[0].terminals) | set(c.terminals))
-                continue
-        resultado.append(c)
-    return resultado
-
-
-# ---------------------------------------------------------------- as casas do Antigravity
-
-LANCADOR = "agy.sh"
-FILTRO_DO_EMAIL = '/OAuth: authenticated successfully as / { print substr($0, index($0, "OAuth:")) }'
-
-
-def consultar_casa(casa, espera=60):
-    """A cota da conta de uma casa do Antigravity, pelo lançador dela (`<casa>/agy.sh -p /quota`).
-
-    Cada conta do Antigravity roda numa casa própria (HOME e Keychain separados); o lançador da casa
-    abre o Keychain dela. O coletor original chama o `agy` sem trocar de casa e por isso só enxerga
-    uma conta. Aqui a consulta é a mesma (`/quota`, administrativa: `parse_cli_output` recusa a
-    resposta se houver qualquer token gasto), só que feita de dentro de cada casa.
-    Devolve {"email", "pools"}; sem lançador, None.
-    """
-    lancador = Path(casa) / LANCADOR
-    if not (lancador.is_file() and os.access(str(lancador), os.X_OK)):
-        return None
-    limpar_rastro_das_consultas(Path(casa) / LOGS_DA_CASA)
-    with tempfile.TemporaryDirectory(prefix="quota-agy-") as temporario:
-        registro = Path(temporario) / "query.log"
-        comando = [str(lancador), "-p", "/quota", "--output-format", "json", "--print-timeout", "25s",
-                   "--log-file", str(registro)]
-        saida = backend.run_cli(comando, os.environ.copy(), time.monotonic() + espera)
-        try:
-            email = backend.parse_antigravity_email(backend.filtered_log(registro, FILTRO_DO_EMAIL))
-        except (OSError, subprocess.SubprocessError):
-            email = None
-        return {"email": email, "pools": backend.parse_cli_output("antigravity", saida)}
-
-
-# O `--log-file` só desvia o log da CLI: o servidor de linguagem que o agy sobe para responder o
-# /quota grava um log próprio (~20 KB) em <casa>/.gemini/antigravity-cli/log, e só o fecha alguns
-# segundos depois de o agy sair. A cada 20 minutos, por casa, são ~70 arquivos por dia que ninguém
-# lê. Antes de consultar, a casa é varrida: sai o log que é de uma consulta /quota em modo print
-# (as duas marcas abaixo; o log de uma sessão de Vingador não tem a primeira), já parado há um
-# minuto e que ninguém tem aberto. O log de uma sessão viva fica aberto pelo agy, e por isso nunca sai.
-LOGS_DA_CASA = Path(".gemini") / "antigravity-cli" / "log"
-MARCAS_DE_CONSULTA = (b"Print mode: starting (promptLength=6", b"doRefreshQuota: starting reload (force=true)")
-IDADE_MINIMA_S = 60
-TAMANHO_MAXIMO = 200_000
-
-
-def _logs_da_casa(pasta):
-    try:
-        return sorted(p for p in pasta.iterdir() if p.is_file() and p.name.startswith("cli-") and p.suffix == ".log")
-    except OSError:
-        return []
-
-
-def _abertos(caminhos):
-    """Quais desses arquivos algum processo tem aberto. Uma chamada ao lsof para todos; só se ela
-    acusar alguém é que se pergunta arquivo por arquivo. Na dúvida (lsof falhou), todos contam
-    como abertos: não se apaga."""
-    def lsof(args):
-        r = subprocess.run(["/usr/sbin/lsof", "-t", *args], stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, timeout=20)
-        return bool(r.stdout.strip())
-    caminhos = list(caminhos)
-    try:
-        if not caminhos or not lsof([str(c) for c in caminhos]):
-            return set()
-        return {c for c in caminhos if lsof([str(c)])}
-    except (OSError, subprocess.SubprocessError):
-        return set(caminhos)
-
-
-def _log_de_consulta(caminho, agora=None):
-    """Arquivo que só pode ser o rastro de um /quota: pequeno, parado há um minuto, com as duas marcas."""
-    try:
-        st = caminho.stat()
-        if st.st_size > TAMANHO_MAXIMO or (agora or time.time()) - st.st_mtime < IDADE_MINIMA_S:
-            return False
-        with open(caminho, "rb") as f:
-            conteudo = f.read(TAMANHO_MAXIMO)
-        return all(marca in conteudo for marca in MARCAS_DE_CONSULTA)
-    except OSError:
-        return False
-
-
-def limpar_rastro_das_consultas(pasta, agora=None, abertos=_abertos):
-    """Apaga, em `pasta`, os logs que são rastro de consulta e ninguém tem aberto. Devolve-os."""
-    candidatos = [p for p in _logs_da_casa(pasta) if _log_de_consulta(p, agora)]
-    presos = abertos(candidatos) if candidatos else set()
-    apagados = []
-    for p in candidatos:
-        if p in presos:
-            continue
-        try:
-            p.unlink()
-            apagados.append(p)
-        except OSError:
-            pass
-    return apagados
-
-
-def coletor_do_painel(account):
-    """O `collector` do Dashboard original. Antigravity: de dentro da casa da conta (account_dir é o
-    HOME da casa), pelo lançador; sem lançador, como no original. Claude e Codex: como no original.
-    Sem isto o original rodava o `agy` do PATH com o HOME do coletor, uma consulta a mais e inútil."""
-    if account.harness == "antigravity" and account.account_dir:
-        resultado = consultar_casa(account.account_dir)
-        if resultado is not None:
-            return {"pools": resultado["pools"], "email": resultado["email"], "plan": None}
-    return backend.collect(account)
-
-
-class CasasDoAntigravity:
-    """Consulta a cota de cada casa do Antigravity, uma por vez, em segundo plano, a cada 20 minutos.
-
-    O resultado só vale se o e-mail que a consulta registrou for o da conta que o terminal usa
-    (visto na descoberta): casa com login trocado não empresta número a ninguém. Falha dobra a
-    espera, até 1 hora, e mantém a última leitura boa.
-    """
-
-    def __init__(self, consultar=consultar_casa, intervalo=None):
-        self.consultar = consultar
-        self.intervalo = intervalo or INTERVALOS["antigravity"]
-        self.estado = {}        # casa -> {email, pools, lido_em, erro, falhas, proxima, consultando}
-        self.trava = threading.Lock()
-        self.fio = None
-
-    def _consultar(self, casa):
-        """(erro, resultado) de uma casa, sem decidir ainda se o e-mail é o esperado."""
-        try:
-            resultado = self.consultar(casa)
-            return ("sem lançador" if resultado is None else None), resultado
-        except TimeoutError:
-            return "timeout", None
-        except subprocess.CalledProcessError as falha:
-            return "exit %d" % falha.returncode, None
-        except (ValueError, KeyError, TypeError):
-            return "parse", None
-        except Exception:       # uma casa com problema não impede as outras
-            return "query", None
-
-    def _rodar(self, pendentes, outras_casas=()):
-        # Primeiro consulta todas as casas; depois cada conta pega a leitura cujo e-mail é o dela. O terminal pode
-        # estar logado numa conta diferente da que a casa guarda hoje (login feito antes de uma correção de casa):
-        # o número só vale para a conta de quem ele é, venha de qual casa vier.
-        lidas = {casa: self._consultar(casa) for casa, _ in pendentes}
-        por_email = {}
-        for erro, resultado in lidas.values():
-            if resultado is not None and not erro:
-                por_email.setdefault(backend.normalize_email(resultado.get("email")), resultado)
-        for casa, email_esperado in pendentes:
-            erro, resultado = lidas[casa]
-            if resultado is not None and not erro and backend.normalize_email(resultado.get("email")) == email_esperado:
-                pass
-            else:
-                # Sem lançador na casa, ou a casa guarda outra conta (login feito antes de uma correção de casa, casa
-                # legada): o número só vale para a conta de quem ele é, venha de qual casa vier.
-                resultado = por_email.get(email_esperado)
-                for outra in outras_casas:
-                    if resultado is not None:
-                        break
-                    if outra not in lidas:
-                        lidas[outra] = self._consultar(outra)
-                    e2, r2 = lidas[outra]
-                    if r2 is not None and not e2:
-                        por_email.setdefault(backend.normalize_email(r2.get("email")), r2)
-                        if backend.normalize_email(r2.get("email")) == email_esperado:
-                            resultado = r2
-                if resultado is not None:
-                    erro = None
-                elif not erro or erro == "sem lançador":
-                    erro = "conta diferente" if lidas[casa][1] is not None else "sem lançador"
-            agora = time.time()
-            with self.trava:
-                e = self.estado.setdefault(casa, {"falhas": 0})
-                if resultado is not None:
-                    e.update(email=email_esperado, pools=resultado["pools"], lido_em=agora, falhas=0)
-                else:
-                    e["falhas"] = min(12, e.get("falhas", 0) + 1)
-                e.update(erro=erro, consultando=False,
-                         proxima=agora + min(self.intervalo * 2 ** e["falhas"], 3600))
-
-    def atualizar(self, contas, esperar=False, agora=None):
-        """`contas`: as contas do Antigravity da descoberta (com account_dir e email)."""
-        agora = time.time() if agora is None else agora
-        if self.fio and self.fio.is_alive():
-            if esperar:
-                self.fio.join()
-            return
-        pendentes = []
-        with self.trava:
-            for conta in contas:
-                email = backend.normalize_email(conta.email)
-                if not (conta.account_dir and email):
-                    continue
-                e = self.estado.setdefault(conta.account_dir, {"falhas": 0})
-                if agora >= e.get("proxima", 0):
-                    e["consultando"] = True
-                    pendentes.append((conta.account_dir, email))
-        if not pendentes:
-            return
-        todas = sorted({c.account_dir for c in contas if getattr(c, "account_dir", None)}
-                       | {str(h) for h in (Path.home() / ".agy-contas").glob("conta*/home") if (h / LANCADOR).is_file()})
-        self.fio = threading.Thread(target=self._rodar, args=(pendentes, todas), daemon=True)
-        self.fio.start()
-        if esperar:
-            self.fio.join()
-
-    def aplicar(self, foto, agora=None):
-        """Põe nas contas do Antigravity da foto a leitura da própria casa, se for mais nova."""
-        agora = time.time() if agora is None else agora
-        with self.trava:
-            for conta in (foto or {}).get("accounts") or []:
-                if conta.get("harness") != "antigravity":
-                    continue
-                for casa in conta.get("account_dirs") or []:
-                    e = self.estado.get(casa)
-                    if not e:
-                        continue
-                    conta["querying"] = bool(conta.get("querying")) or bool(e.get("consultando"))
-                    if e.get("email") != conta.get("email") or not e.get("lido_em"):
-                        if e.get("erro") and not conta.get("observed_at"):
-                            conta.update(error="query_failed", error_detail=e["erro"])
-                        continue
-                    if e["lido_em"] > (conta.get("observed_at") or 0):
-                        pools = json.loads(json.dumps(e["pools"]))
-                        janelas = [p.get(k) for p in pools for k in ("five_hour", "weekly")]
-                        idade = max(0, agora - e["lido_em"])
-                        vencida = any(j and j.get("resets_at") is not None and j["resets_at"] <= agora for j in janelas)
-                        situacao = ("sem dados" if not any(janelas) else
-                                    "desatualizado" if vencida or idade >= self.intervalo else
-                                    "parcial" if any(j is None for j in janelas) else "ok")
-                        conta.update(pools=pools, observed_at=e["lido_em"], age_seconds=idade, source="active",
-                                     status=situacao, keychain_limited=False,
-                                     error="query_failed" if e.get("erro") else None, error_detail=e.get("erro"),
-                                     next_refresh_at=e.get("proxima"))
-        return foto
-
-
 class Contas:
-    """O painel de cotas de fbtostadev, rodando dentro do coletor. `atualizar` dispara as consultas que
-    estão na hora (em segundo plano, uma por conta por vez) e `foto` devolve o estado, sem HTTP.
-    As contas do Antigravity são consultadas também de dentro de cada casa (CasasDoAntigravity)."""
+    """As contas do painel, lidas do que o próprio Maestri já mediu (lib/maestri_uso.py).
+
+    Não roda `claude`, `codex` nem `agy`, e não toca em Keychain, navegador ou casa antiga de conta: as
+    consultas por CLI (CasasDoAntigravity, consultar_casa) abriam o login do Google pedindo senha. O Maestri
+    mantém o uso de cada conta atualizado; aqui só se lê o arquivo dele a cada passada."""
 
     def __init__(self, mapa, raiz_do_maestri=None, coletor=None, leitor_de_processos=None, casas=None):
         self.mapa = mapa
-        self.descoberta = DescobertaDoCanvas(mapa.get("workspace"), raiz_do_maestri,
-                                             leitor_de_processos or discovery.read_processes)
-        self.painel = backend.Dashboard(self.descoberta.workspace, self.descoberta,
-                                        collector=coletor or coletor_do_painel,
-                                        preferences_path=RAIZ / "cotas" / "preferences.json")
-        self.casas = casas or CasasDoAntigravity()
+        self._foto = {"workspace": {}, "accounts": []}
 
     def atualizar(self, esperar=False):
-        self.painel.refresh(wait=esperar)
-        with self.painel.lock:
-            do_antigravity = [c for c in self.painel.accounts if c.harness == "antigravity" and c.account_dir]
-        self.casas.atualizar(do_antigravity, esperar)
+        self._foto = maestri_uso.foto(self.mapa)
 
     def foto(self):
-        return self.casas.aplicar(self.painel.state())
+        return self._foto
 
     def fechar(self):
-        self.painel.close()
+        pass
 
 
 # ---------------------------------------------------------------- tradução para o painel
+
+def arredondar_minuto(epoch):
+    if not isinstance(epoch, (int, float)):
+        return epoch
+    return round(float(epoch) / 60) * 60
+
 
 def renova_pt(epoch, agora):
     """epoch -> '16h19' (hoje) ou '13/10 às 09h59', o formato que a sonda já usava."""
     if epoch is None:
         return None
     try:
-        momento = datetime.fromtimestamp(float(epoch)).astimezone()
+        momento = datetime.fromtimestamp(arredondar_minuto(epoch)).astimezone()
         hoje = datetime.fromtimestamp(float(agora)).astimezone()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
@@ -452,16 +145,18 @@ def leituras_para_cotas(foto, mapa, agora):
             cinco, semana = j["5h"], j["semana"]
             if cinco is None and semana is None:
                 continue
+            cinco_epoch = arredondar_minuto((cinco or {}).get("resets_at"))
+            semana_epoch = arredondar_minuto((semana or {}).get("resets_at"))
             leituras[grupo] = {
                 "lido_em": int(observado),
                 "origem": "cli",
                 "terminal": NOME.get(conta.get("harness"), "CLI"),      # a "fonte" que a página mostra
                 "sessao_5h_pct": pct(cinco),
                 "semanal_pct": pct(semana),
-                "renova_sessao": renova_pt((cinco or {}).get("resets_at"), agora),
-                "renova_semanal": renova_pt((semana or {}).get("resets_at"), agora),
-                "renova_sessao_epoch": (cinco or {}).get("resets_at"),
-                "renova_semanal_epoch": (semana or {}).get("resets_at"),
+                "renova_sessao": renova_pt(cinco_epoch, agora),
+                "renova_semanal": renova_pt(semana_epoch, agora),
+                "renova_sessao_epoch": cinco_epoch,
+                "renova_semanal_epoch": semana_epoch,
             }
     return leituras
 
@@ -486,7 +181,7 @@ def _sem_fantasmas(contas):
     return provadas
 
 
-def cartoes(foto, mapa, grupos_do_painel, agora):
+def cartoes(foto, mapa, grupos_do_painel, agora, leituras=None):
     """Um card por conta, com uma barra por janela de cota, pronto para a página.
 
     O número de cada barra é o do grupo resolvido pelo painel (lib/cotas.py): a leitura mais recente
@@ -497,6 +192,8 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
     for conta in sorted(_sem_fantasmas((foto or {}).get("accounts") or []), key=lambda c: _posicao(c, mapa)):
         harness = conta.get("harness")
         vs = vingadores_da_conta(conta, mapa)
+        titular = vs[0] if len(vs) == 1 else {}
+        leitura = (leituras or {}).get(titular.get("nome"), {})
         janelas = janelas_da_conta(conta, mapa)
         observado = conta.get("observed_at") if isinstance(conta.get("observed_at"), (int, float)) else None
         barras = []
@@ -522,6 +219,7 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
                 renova = janela.get("resets_at") if (janela is not None and observado is not None) else None
                 if renova is None:
                     renova = g.get("renova_sessao_epoch" if tipo == "5h" else "renova_semanal_epoch")
+                renova = arredondar_minuto(renova)
                 barra["renova_epoch"] = renova if isinstance(renova, (int, float)) else None
                 barras.append(barra)
         titulo = base_do_grupo(next(iter(janelas))) if janelas else NOME.get(harness, "conta")
@@ -534,8 +232,8 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
             "plano": conta.get("plan"),
             "vingadores": [v["nome"] for v in vs],
             "terminais": list(conta.get("terminals") or []),
-            "modelo": conta.get("model"),
-            "esforco": conta.get("effort"),
+            "modelo": conta.get("model") or leitura.get("modelo") or titular.get("modelo"),
+            "esforco": conta.get("effort") or leitura.get("esforco") or titular.get("esforco"),
             "consultando": bool(conta.get("querying")),
             "erro": conta.get("error"),
             "erro_detalhe": conta.get("error_detail"),
@@ -548,7 +246,7 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
     return lista
 
 
-def para_a_pagina(foto, mapa, grupos_do_painel, agora, consultadas=True):
+def para_a_pagina(foto, mapa, grupos_do_painel, agora, consultadas=True, leituras=None):
     """O bloco "contas" do dados.json."""
     if not consultadas or foto is None:
         return {"consultadas": False, "erro": None, "canvas": None, "intervalos_s": INTERVALOS, "lista": []}
@@ -558,5 +256,5 @@ def para_a_pagina(foto, mapa, grupos_do_painel, agora, consultadas=True):
         "erro": "não foi possível ler os terminais do canvas; última lista mantida" if erro else None,
         "canvas": (foto.get("workspace") or {}).get("name"),
         "intervalos_s": INTERVALOS,
-        "lista": cartoes(foto, mapa, grupos_do_painel, agora),
+        "lista": cartoes(foto, mapa, grupos_do_painel, agora, leituras=leituras),
     }

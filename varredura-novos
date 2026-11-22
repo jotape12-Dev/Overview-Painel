@@ -1,0 +1,30 @@
+#!/bin/bash
+# Pré-execução da rotina "Varredura de notificações": imprime só o que é NOVO desde a última vez e sai com 1 se não há nada (a rotina é então pulada).
+cd "$(dirname "$0")" || exit 1
+
+# 1. Notificações do GitHub e comentários do Trello
+./varredura --horas 12 | grep -E '^  (AÇÃO|[0-9]{2}-[0-9]{2}T)' | sort -u > .varredura-atual || true
+touch varredura-ultima.txt
+novos=$(grep -vxFf varredura-ultima.txt .varredura-atual 2>/dev/null || true)
+
+# 2. Estado do backend (vigia, alertas.md, develop SHA, tags, PRs abertos, runs, migrações)
+backend_novos=""
+if [ -x "./varredura-orquestrador" ]; then
+  backend_novos=$(./varredura-orquestrador 2>/dev/null || true)
+fi
+
+# Se nada mudou em nenhum dos escopos, sai com código 1 e nada imprime (rotina pulada)
+if [ -z "$novos" ] && [ -z "$backend_novos" ]; then
+  exit 1
+fi
+
+# Atualiza base de notificações e imprime se houver novidades
+if [ -n "$novos" ]; then
+  cp .varredura-atual varredura-ultima.txt
+  printf '%s\n' "$novos"
+fi
+
+# Imprime novidades do backend
+if [ -n "$backend_novos" ]; then
+  printf '%s\n' "$backend_novos"
+fi

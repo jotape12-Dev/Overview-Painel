@@ -130,7 +130,12 @@ def juntar_leituras(estado, novas):
             continue
         velha = guardadas.get(grupo)
         if not (isinstance(velha, dict) and velha.get("lido_em")) or nova["lido_em"] >= velha["lido_em"]:
-            guardadas[grupo] = dict(nova)
+            leitura = dict(nova)
+            if isinstance(velha, dict):
+                for campo in RENOVACOES:
+                    if leitura.get(campo) in (None, ""):
+                        leitura[campo] = velha.get(campo)
+            guardadas[grupo] = leitura
 
 
 def atualizar(estado, mapa, leituras, agora):

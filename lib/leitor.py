@@ -114,7 +114,8 @@ RE_CABECA_AGY = re.compile(r"^\s*\[(?P<modelo>[^\]]+)\]\s+Uso restante \(5h\):[^
 
 
 # agy sem a statusline do time: sobra só o rodapé "? for shortcuts    Modelo · esforço" (sem contexto nem cotas).
-RE_RODAPE_AGY = re.compile(r"^\s*\?\s+for shortcuts\s+(?P<modelo>\S.*?)\s+·\s+(?P<esforco>[A-Za-z]+)\s*$")
+# Ocupado, o agy troca "? for shortcuts" por "esc to cancel". Com tarefa em segundo plano acrescenta "· 1 task(s) · /tasks" depois do esforço.
+RE_RODAPE_AGY = re.compile(r"^\s*(?:\?\s+for shortcuts|esc to (?:cancel|interrupt))\s+(?P<modelo>\S.*?)\s+·\s+(?P<esforco>[A-Za-z]+)(?:\s+·\s+\d+ task\(s\)(?:\s+·\s+/tasks)?)?\s*$")
 
 
 def _traduzir_status_do_time(linhas, ferramenta):

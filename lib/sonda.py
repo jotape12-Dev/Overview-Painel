@@ -28,6 +28,7 @@ Segurança:
   - depois de ler, fecha (Esc no Claude Code) e confere que a tela voltou ao normal. Se não
     voltou, registra e não manda mais nada àquele terminal até ele voltar ao normal.
 """
+from datetime import datetime
 import re
 import subprocess
 import threading
@@ -59,9 +60,16 @@ def renova_pt(texto):
 
     Formato desconhecido volta como veio: a hora de renovar é informação, não conta.
     """
-    if not texto:
+    if texto is None:
         return None
-    texto = texto.strip()
+    if isinstance(texto, (int, float)):
+        try:
+            m = datetime.fromtimestamp(round(float(texto) / 60) * 60).astimezone()
+            hora_pt = "%02dh%02d" % (m.hour, m.minute)
+            return "%02d/%02d às %s" % (m.day, m.month, hora_pt)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return str(texto)
+    texto = str(texto).strip()
     dia = mes = None
     m = RE_RENOVA_CLAUDE.match(texto)
     if m:

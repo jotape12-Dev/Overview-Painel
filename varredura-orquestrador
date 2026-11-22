@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+r"""Varredura de estado do backend FrilaApp/frila-backend e ambiente local.
+
+Imprime SÓ QUANDO MUDOU desde a última execução (estado em arquivo local):
+  (a) vigia vivo (pgrep -f '^[^ ]*[pP]ython.*vigia\.py')
+  (b) novas linhas de .maestri/produtos/alertas.md
+  (c) FrilaApp/frila-backend: SHA da develop, tags backend-v*, PRs abertos (número, autor, rascunho), runs em waiting e runs que falharam na develop
+  (d) novas migrações em supabase/migrations na develop em relação ao backend-v1.1.0
+
+Regras:
+  - Somente leitura (gh api)
+  - Nunca imprimir segredo
+  - Tolerar falha de rede (não considerar falha como mudança)
+  - Saída vazia quando nada mudou
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+DIR_PAINEL = Path(__file__).resolve().parent
+DIR_PROJETO = DIR_PAINEL.parent
+ARQ_ESTADO = DIR_PAINEL / ".varredura-backend-estado.json"
+ARQ_ALERTAS = DIR_PROJETO / ".maestri" / "produtos" / "alertas.md"
+
+
+def executar_pgrep():
+    """Verifica se o vigia está ativo."""
+    try:
+        r = subprocess.run(
+            ["pgrep", "-f", r"^[^ ]*[pP]ython.*vigia\.py"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        pids = r.stdout.strip().split()
+        return {"vivo": (r.returncode == 0 and len(pids) > 0), "pids": pids}
+    except Exception as e:
+        sys.stderr.write(f"[varredura-orquestrador] erro no pgrep vigia: {e}\n")
+        return None
+
+
+def checar_alertas(prev_offset):
+    """Lê novas linhas de alertas.md."""
+    if not ARQ_ALERTAS.exists():
+        return [], 0
+    try:
+        with open(ARQ_ALERTAS, "r", encoding="utf-8", errors="replace") as f:
+            linhas = [l.strip() for l in f if l.strip()]
+        total = len(linhas)
+        if prev_offset is None:
+            # Primeira execução: registra o tamanho atual sem despejar todo o histórico passado
+            return [], total
+        if total > prev_offset:
+            novas = linhas[prev_offset:]
+            return novas, total
+        return [], total
+    except Exception as e:
+        sys.stderr.write(f"[varredura-orquestrador] erro ao ler alertas.md: {e}\n")
+        return [], (prev_offset if prev_offset is not None else 0)
+
+
+def gh_api(endpoint, timeout=20):
+    """Executa consulta somente leitura na API do GitHub com tolerância a falha."""
+    try:
+        r = subprocess.run(
+            ["gh", "api", endpoint],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if r.returncode != 0:
+            sys.stderr.write(
+                f"[varredura-orquestrador] gh api {endpoint} falhou (code {r.returncode}): {r.stderr.strip()[:100]}\n"
+            )
+            return None
+        return json.loads(r.stdout)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(f"[varredura-orquestrador] timeout ao consultar {endpoint}\n")
+        return None
+    except Exception as e:
+        sys.stderr.write(f"[varredura-orquestrador] erro de rede/api em {endpoint}: {e}\n")
+        return None
+
+
+def carregar_estado():
+    if ARQ_ESTADO.exists():
+        try:
+            with open(ARQ_ESTADO, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            sys.stderr.write(f"[varredura-orquestrador] erro ao carregar estado: {e}\n")
+    return {}
+
+
+def salvar_estado(estado):
+    try:
+        tmp = ARQ_ESTADO.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(estado, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, ARQ_ESTADO)
+    except Exception as e:
+        sys.stderr.write(f"[varredura-orquestrador] erro ao salvar estado: {e}\n")
+
+
+def principal():
+    estado_antigo = carregar_estado()
+    primeira_vez = not bool(estado_antigo)
+    estado_novo = dict(estado_antigo)
+    linhas_saida = []
+
+    # -------------------------------------------------------------------------
+    # (a) Vigia vivo
+    # -------------------------------------------------------------------------
+    res_vigia = executar_pgrep()
+    if res_vigia is not None:
+        vivo_atual = res_vigia["vivo"]
+        pids_str = ", ".join(res_vigia["pids"]) if res_vigia["pids"] else ""
+        vivo_antigo = estado_antigo.get("vigia_vivo")
+
+        if primeira_vez:
+            if vivo_atual:
+                linhas_saida.append(f"[vigia] vivo (PID {pids_str})")
+            else:
+                linhas_saida.append("[vigia] ALERTA: vigia MORTO (processo vigia.py não encontrado)")
+            estado_novo["vigia_vivo"] = vivo_atual
+        elif vivo_antigo is not None and vivo_atual != vivo_antigo:
+            if vivo_atual:
+                linhas_saida.append(f"[vigia] vigia voltou a ficar VIVO (PID {pids_str})")
+            else:
+                linhas_saida.append("[vigia] ALERTA: vigia MORTO (processo vigia.py parou)")
+            estado_novo["vigia_vivo"] = vivo_atual
+
+    # -------------------------------------------------------------------------
+    # (b) Novas linhas de .maestri/produtos/alertas.md
+    # -------------------------------------------------------------------------
+    prev_alertas_offset = estado_antigo.get("alertas_offset")
+    novos_alertas, novo_offset = checar_alertas(prev_alertas_offset)
+    if novos_alertas:
+        for al in novos_alertas:
+            linhas_saida.append(f"[alerta] {al}")
+    estado_novo["alertas_offset"] = novo_offset
+
+    # -------------------------------------------------------------------------
+    # (c) FrilaApp/frila-backend
+    # -------------------------------------------------------------------------
+
+    # 1. SHA da develop
+    res_dev = gh_api("repos/FrilaApp/frila-backend/git/ref/heads/develop")
+    if res_dev and "object" in res_dev and "sha" in res_dev["object"]:
+        sha_atual = res_dev["object"]["sha"]
+        sha_antigo = estado_antigo.get("develop_sha")
+        if primeira_vez:
+            linhas_saida.append(f"[backend] develop SHA: {sha_atual[:7]}")
+            estado_novo["develop_sha"] = sha_atual
+        elif sha_antigo and sha_atual != sha_antigo:
+            linhas_saida.append(f"[backend] develop SHA avançou: {sha_atual[:7]} (era {sha_antigo[:7]})")
+            estado_novo["develop_sha"] = sha_atual
+        elif sha_antigo is None:
+            estado_novo["develop_sha"] = sha_atual
+
+    # 2. Tags backend-v*
+    res_tags = gh_api("repos/FrilaApp/frila-backend/tags")
+    if res_tags is not None and isinstance(res_tags, list):
+        tags_atuais = sorted([t["name"] for t in res_tags if t.get("name", "").startswith("backend-v")])
+        tags_antigas = estado_antigo.get("tags")
+        if primeira_vez:
+            tag_str = ", ".join(tags_atuais) if tags_atuais else "nenhuma"
+            linhas_saida.append(f"[backend] tags backend-v*: {tag_str}")
+            estado_novo["tags"] = tags_atuais
+        elif tags_antigas is not None:
+            novas_tags = [t for t in tags_atuais if t not in tags_antigas]
+            removidas = [t for t in tags_antigas if t not in tags_atuais]
+            if novas_tags:
+                linhas_saida.append(f"[backend] novas tags: {', '.join(novas_tags)}")
+            if removidas:
+                linhas_saida.append(f"[backend] tags removidas: {', '.join(removidas)}")
+            estado_novo["tags"] = tags_atuais
+        else:
+            estado_novo["tags"] = tags_atuais
+
+    # 3. PRs abertos (número, autor, rascunho)
+    res_prs = gh_api("repos/FrilaApp/frila-backend/pulls?state=open&per_page=100")
+    if res_prs is not None and isinstance(res_prs, list):
+        prs_atuais = [
+            {
+                "number": p["number"],
+                "author": p.get("user", {}).get("login", "?"),
+                "draft": p.get("draft", False),
+            }
+            for p in res_prs
+        ]
+        prs_atuais.sort(key=lambda x: x["number"])
+        prs_antigos = estado_antigo.get("prs_abertos")
+
+        if primeira_vez:
+            prs_str = ", ".join([f"#{p['number']} {p['author']} (draft: {p['draft']})" for p in prs_atuais]) or "nenhum"
+            linhas_saida.append(f"[backend] PRs abertos: {prs_str}")
+            estado_novo["prs_abertos"] = prs_atuais
+        elif prs_antigos is not None:
+            map_antigo = {p["number"]: p for p in prs_antigos}
+            map_atual = {p["number"]: p for p in prs_atuais}
+
+            for num, p in map_atual.items():
+                if num not in map_antigo:
+                    linhas_saida.append(f"[backend] novo PR aberto: #{num} por {p['author']} (draft: {p['draft']})")
+                elif map_antigo[num].get("draft") != p.get("draft"):
+                    linhas_saida.append(f"[backend] PR #{num} alterou draft: {map_antigo[num].get('draft')} -> {p.get('draft')}")
+
+            for num, p in map_antigo.items():
+                if num not in map_atual:
+                    linhas_saida.append(f"[backend] PR #{num} ({p['author']}) fechado ou mesclado")
+
+            estado_novo["prs_abertos"] = prs_atuais
+        else:
+            estado_novo["prs_abertos"] = prs_atuais
+
+    # 4. Runs em waiting e runs que falharam na develop
+    res_runs = gh_api("repos/FrilaApp/frila-backend/actions/runs?branch=develop&per_page=20")
+    if res_runs is not None and "workflow_runs" in res_runs:
+        runs_filtrados = [
+            {
+                "id": r["id"],
+                "name": r.get("name", "?"),
+                "status": r.get("status", ""),
+                "conclusion": r.get("conclusion", ""),
+                "head_sha": r.get("head_sha", "")[:7],
+            }
+            for r in res_runs["workflow_runs"]
+            if r.get("status") == "waiting" or r.get("conclusion") == "failure"
+        ]
+        runs_antigos = estado_antigo.get("runs_pendentes_ou_falhas")
+
+        if primeira_vez:
+            desc_runs = [f"{r['id']} {r['name']} [{r['status']}/{r['conclusion']}] sha:{r['head_sha']}" for r in runs_filtrados[:5]]
+            if desc_runs:
+                linhas_saida.append(f"[backend] runs waiting/falha na develop: {'; '.join(desc_runs)}")
+            estado_novo["runs_pendentes_ou_falhas"] = runs_filtrados
+        elif runs_antigos is not None:
+            chaves_antigas = {(r["id"], r["status"], r["conclusion"]) for r in runs_antigos}
+            for r in runs_filtrados:
+                chave = (r["id"], r["status"], r["conclusion"])
+                if chave not in chaves_antigas:
+                    if r["status"] == "waiting":
+                        linhas_saida.append(f"[backend] run em WAITING na develop: {r['id']} {r['name']} (sha:{r['head_sha']})")
+                    elif r["conclusion"] == "failure":
+                        linhas_saida.append(f"[backend] run FALHOU na develop: {r['id']} {r['name']} (sha:{r['head_sha']})")
+            estado_novo["runs_pendentes_ou_falhas"] = runs_filtrados
+        else:
+            estado_novo["runs_pendentes_ou_falhas"] = runs_filtrados
+
+    # -------------------------------------------------------------------------
+    # (d) Novas migrações em supabase/migrations na develop vs backend-v1.1.0
+    # -------------------------------------------------------------------------
+    res_comp = gh_api("repos/FrilaApp/frila-backend/compare/backend-v1.1.0...develop")
+    if res_comp is not None and "files" in res_comp:
+        migr_atuais = sorted([
+            f["filename"].split("/")[-1]
+            for f in res_comp["files"]
+            if f.get("filename", "").startswith("supabase/migrations/")
+        ])
+        migr_antigas = estado_antigo.get("migracoes_develop_vs_v110")
+
+        if primeira_vez:
+            migr_str = ", ".join(migr_atuais) if migr_atuais else "nenhuma"
+            linhas_saida.append(f"[migracoes] {len(migr_atuais)} migrações na develop vs backend-v1.1.0: {migr_str}")
+            estado_novo["migracoes_develop_vs_v110"] = migr_atuais
+        elif migr_antigas is not None:
+            novas_migr = [m for m in migr_atuais if m not in migr_antigas]
+            if novas_migr:
+                linhas_saida.append(f"[migracoes] novas migrações na develop vs backend-v1.1.0: {', '.join(novas_migr)}")
+            estado_novo["migracoes_develop_vs_v110"] = migr_atuais
+        else:
+            estado_novo["migracoes_develop_vs_v110"] = migr_atuais
+
+    # Salva o estado atualizado
+    salvar_estado(estado_novo)
+
+    # Imprime apenas as linhas de mudança
+    if linhas_saida:
+        print("\n".join(linhas_saida))
+
+
+if __name__ == "__main__":
+    principal()

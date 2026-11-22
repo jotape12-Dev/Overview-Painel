@@ -199,129 +199,19 @@ class Renovacao(unittest.TestCase):
         self.assertIsNone(contas.renova_pt(None, AGORA))
         self.assertIsNone(contas.renova_pt("x", AGORA))
 
+    def test_renova_arredonda_ao_minuto_mais_proximo(self):
+        # 1794365999.675475 = terça 10/11 23:59:59.675 BRT (1 s antes da meia-noite de quarta)
+        self.assertEqual(contas.renova_pt(1794365999.675475, AGORA), "11/11 às 00h00")
+        # Janela de 5h com minuto quebrado/cheio (ex.: 14h54) não muda o minuto
+        epoch_14h54 = int(datetime(2026, 10, 8, 14, 54, 0).timestamp())
+        self.assertEqual(contas.renova_pt(epoch_14h54, AGORA), "14h54")
+        self.assertEqual(contas.renova_pt(epoch_14h54 - 0.4, AGORA), "14h54")
+
     def test_pct(self):
         self.assertEqual(contas.pct({"used_percent": 38.447}), 38)
         self.assertEqual(contas.pct({"used_percent": 101}), 100)
         self.assertIsNone(contas.pct(None))
         self.assertIsNone(contas.pct({"used_percent": "x"}))
-
-
-class Descoberta(unittest.TestCase):
-    def test_acha_o_canvas_pelo_nome_e_cai_no_ativo_sem_ele(self):
-        import json
-        import tempfile
-        with tempfile.TemporaryDirectory() as pasta:
-            raiz = Path(pasta)
-            (raiz / "workspaces" / "A").mkdir(parents=True)
-            (raiz / "workspaces" / "B").mkdir(parents=True)
-            (raiz / "workspaces" / "A" / "workspace.json").write_text(json.dumps({"payload": {"name": "Outro", "workingDirectory": "/r", "nodes": []}}))
-            (raiz / "workspaces" / "B" / "workspace.json").write_text(json.dumps({"payload": {"name": "Equipe", "workingDirectory": "/f", "nodes": [
-                {"content": {"terminal": {"_0": {"id": "t1", "name": "Thor", "status": "running", "agentType": "antigravity_cli"}}}}]}}))
-            (raiz / "app-state.json").write_text(json.dumps({"payload": {"activeWorkspaceId": "A"}}))
-            d = contas.DescobertaDoCanvas("Equipe", raiz, process_reader=lambda: [])
-            self.assertEqual(d.id_do_canvas(), "B")
-            lista = d()
-            self.assertEqual(d.workspace["name"], "Equipe")
-            self.assertEqual([(a.harness, a.terminals, a.account_dir) for a in lista], [("antigravity", ["Thor"], None)])
-            self.assertEqual(contas.DescobertaDoCanvas("Inexistente", raiz, process_reader=lambda: []).id_do_canvas(), "A")
-            self.assertEqual(contas.DescobertaDoCanvas(None, raiz, process_reader=lambda: []).id_do_canvas(), "A")
-
-
-class MesmaCasa(unittest.TestCase):
-    """Agy reaberto sem novo login não tem o log de autenticação aberto: sai sem e-mail, e a mesma casa
-    (HOME) virava dois cards. O terminal sem e-mail entra no irmão da casa que provou o e-mail."""
-
-    def test_terminal_sem_email_entra_no_card_da_mesma_casa(self):
-        A = contas.discovery.Account
-        lista = [A("antigravity", "/h/agyhome-newsole", ["Doutor Estranho"], "n@example.com"),
-                 A("antigravity", "/h/agyhome-newsole", ["Falcão"]),
-                 A("antigravity", "/h/agyhome-k", ["Thor"], "k@example.com")]
-        saida = contas.juntar_terminais_da_mesma_casa(lista)
-        self.assertEqual([(a.account_dir, a.email, a.terminals) for a in saida],
-                         [("/h/agyhome-newsole", "n@example.com", ["Doutor Estranho", "Falcão"]),
-                          ("/h/agyhome-k", "k@example.com", ["Thor"])])
-
-    def test_casa_sem_irmao_com_email_continua_separada(self):
-        A = contas.discovery.Account
-        lista = [A("antigravity", "/h/a", ["Loki"]), A("antigravity", "/h/b", ["Thor"], "k@example.com")]
-        self.assertEqual(len(contas.juntar_terminais_da_mesma_casa(lista)), 2)
-
-    def test_casa_com_dois_emails_nao_adivinha(self):
-        A = contas.discovery.Account
-        lista = [A("antigravity", "/h/a", ["Loki"], "a@example.com"), A("antigravity", "/h/a", ["Thor"], "b@example.com"),
-                 A("antigravity", "/h/a", ["Falcão"])]
-        self.assertEqual(len(contas.juntar_terminais_da_mesma_casa(lista)), 3)
-
-    def test_outras_ferramentas_nao_sao_tocadas(self):
-        A = contas.discovery.Account
-        lista = [A("claude", "/h/c", ["Tony Stark"], "c@example.com"), A("claude", "/h/c", ["Capitã Marvel"])]
-        self.assertEqual(len(contas.juntar_terminais_da_mesma_casa(lista)), 2)
-
-
-class Casas(unittest.TestCase):
-    """A consulta por casa do Antigravity, com um consultor falso: nenhum teste roda o agy."""
-
-    POOLS = [{"id": "gemini", "five_hour": janela(0, 4 * 3600, 300), "weekly": janela(12, 6 * 86400, 10080)},
-             {"id": "3p", "five_hour": janela(0, 4 * 3600, 300), "weekly": janela(100, 2 * 86400, 10080)}]
-
-    def conta_da_descoberta(self, casa="/casas/k", email="k@example.com"):
-        from discovery import Account
-        c = Account("antigravity", None, ["Thor", "Bucky"], email)
-        c.account_dir = casa
-        return c
-
-    def foto(self):
-        return {"accounts": [conta("antigravity", ["Thor", "Bucky"], [], email="k@example.com", observado=None,
-                                   keychain_limited=True, account_dirs=["/casas/k"])]}
-
-    def test_leitura_da_casa_entra_na_conta_e_tira_o_limite_do_keychain(self):
-        casas = contas.CasasDoAntigravity(consultar=lambda casa: {"email": "K@example.com", "pools": self.POOLS})
-        casas.atualizar([self.conta_da_descoberta()], esperar=True)
-        c = casas.aplicar(self.foto(), AGORA)["accounts"][0]
-        self.assertEqual((c["status"], c["source"], c["keychain_limited"], c["error"]), ("ok", "active", False, None))
-        self.assertEqual(c["pools"][0]["weekly"]["used_percent"], 12)
-        self.assertIsNotNone(c["observed_at"])
-        leituras = contas.leituras_para_cotas({"accounts": [c]}, MAPA, AGORA)
-        self.assertEqual(leituras["k@example.com · Gemini"]["semanal_pct"], 12)
-        self.assertEqual(leituras["k@example.com · Claude/GPT"]["renova_semanal_epoch"], AGORA + 2 * 86400)
-
-    def test_casa_com_outra_conta_logada_nao_empresta_numero(self):
-        casas = contas.CasasDoAntigravity(consultar=lambda casa: {"email": "outra@example.com", "pools": self.POOLS})
-        casas.atualizar([self.conta_da_descoberta()], esperar=True)
-        c = casas.aplicar(self.foto())["accounts"][0]
-        self.assertEqual((c["pools"], c["observed_at"], c["error_detail"]), ([], None, "conta diferente"))
-
-    def test_falha_mantem_a_leitura_boa_e_dobra_a_espera(self):
-        respostas = [{"email": "k@example.com", "pools": self.POOLS}]
-        def consultar(casa):
-            if respostas:
-                return respostas.pop()
-            raise TimeoutError("query timeout")
-        casas = contas.CasasDoAntigravity(consultar=consultar, intervalo=1200)
-        conta_k = self.conta_da_descoberta()
-        casas.atualizar([conta_k], esperar=True)
-        primeira = casas.estado["/casas/k"]["proxima"]
-        casas.atualizar([conta_k], esperar=True)                      # ainda não é hora: não consulta
-        self.assertEqual(casas.estado["/casas/k"]["proxima"], primeira)
-        casas.atualizar([conta_k], esperar=True, agora=primeira + 1)  # é hora, e falha
-        e = casas.estado["/casas/k"]
-        self.assertEqual((e["erro"], e["falhas"]), ("timeout", 1))
-        self.assertGreaterEqual(e["proxima"] - primeira, 1200)
-        c = casas.aplicar(self.foto())["accounts"][0]
-        self.assertEqual((c["pools"][0]["weekly"]["used_percent"], c["error_detail"]), (12, "timeout"))
-
-    def test_casa_sem_lancador_nao_e_consultada(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as pasta:
-            self.assertIsNone(contas.consultar_casa(pasta))
-
-    def test_leitura_mais_nova_do_original_nao_e_trocada(self):
-        casas = contas.CasasDoAntigravity(consultar=lambda casa: {"email": "k@example.com", "pools": self.POOLS})
-        casas.atualizar([self.conta_da_descoberta()], esperar=True)
-        foto = self.foto()
-        foto["accounts"][0].update(observed_at=casas.estado["/casas/k"]["lido_em"] + 60, pools=[{"id": "gemini", "five_hour": None, "weekly": janela(77, 86400, 10080)}])
-        c = casas.aplicar(foto)["accounts"][0]
-        self.assertEqual(c["pools"][0]["weekly"]["used_percent"], 77)
 
 
 class Fantasmas(unittest.TestCase):
@@ -346,79 +236,6 @@ class Fantasmas(unittest.TestCase):
         cards = contas.cartoes(self.foto_com_fantasma("antigravity"), MAPA, Cards().grupos(), AGORA)
         self.assertEqual([c["titulo"] for c in cards], ["Claude Max 5x", "Codex Plus", "k@example.com", "f@example.com"])
         self.assertTrue(all("Fantasma" not in c["terminais"] for c in cards))
-
-
-class RastroDaConsulta(unittest.TestCase):
-    """A consulta /quota apaga o log que o servidor de linguagem do agy deixou na casa: só o que tem
-    as marcas de uma consulta em modo print, está parado há um minuto e ninguém tem aberto."""
-
-    def setUp(self):
-        import os, tempfile
-        self.pasta = Path(tempfile.mkdtemp(prefix="logs-casa-"))
-        self.agora = time.time()
-        marcas = b"\n".join(contas.MARCAS_DE_CONSULTA)
-        self.consulta = self.escrever("cli-20261008_191309.log", b"I1008 19:13:09 server.go\n" + marcas + b"\nfim\n", 120)
-        self.sessao = self.escrever("cli-20261008_140018.log", b"sessao\n" + contas.MARCAS_DE_CONSULTA[1] + b"\n", 7200)
-        self.recente = self.escrever("cli-20261008_192356.log", marcas, 5)
-
-    def escrever(self, nome, conteudo, idade):
-        import os
-        p = self.pasta / nome
-        p.write_bytes(conteudo)
-        os.utime(p, (self.agora - idade, self.agora - idade))
-        return p
-
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.pasta, ignore_errors=True)
-
-    def test_apaga_so_o_log_de_consulta_parado_e_fechado(self):
-        apagados = contas.limpar_rastro_das_consultas(self.pasta, self.agora, abertos=lambda c: set())
-        self.assertEqual(apagados, [self.consulta])
-        self.assertTrue(self.sessao.exists() and self.recente.exists() and not self.consulta.exists())
-
-    def test_log_aberto_por_alguem_fica(self):
-        apagados = contas.limpar_rastro_das_consultas(self.pasta, self.agora, abertos=lambda c: set(c))
-        self.assertEqual(apagados, [])
-        self.assertTrue(self.consulta.exists())
-
-    def test_log_grande_fica(self):
-        self.escrever(self.consulta.name, b"x" * (contas.TAMANHO_MAXIMO + 1) + b"\n".join(contas.MARCAS_DE_CONSULTA), 120)
-        self.assertEqual(contas.limpar_rastro_das_consultas(self.pasta, self.agora, abertos=lambda c: set()), [])
-
-    def test_pasta_inexistente_nao_quebra(self):
-        self.assertEqual(contas.limpar_rastro_das_consultas(self.pasta / "nada", self.agora), [])
-
-
-class ColetorDoPainel(unittest.TestCase):
-    """O collector do Dashboard: Antigravity de dentro da casa; o resto como no original."""
-
-    class Conta:
-        def __init__(self, harness, account_dir):
-            self.harness, self.account_dir = harness, account_dir
-
-    def test_antigravity_vai_pela_casa(self):
-        chamadas = []
-        original = contas.consultar_casa
-        contas.consultar_casa = lambda casa: chamadas.append(casa) or {"email": "k@example.com", "pools": [{"id": "gemini"}]}
-        try:
-            r = contas.coletor_do_painel(self.Conta("antigravity", "/casa/k"))
-        finally:
-            contas.consultar_casa = original
-        self.assertEqual(chamadas, ["/casa/k"])
-        self.assertEqual(r, {"pools": [{"id": "gemini"}], "email": "k@example.com", "plan": None})
-
-    def test_sem_lancador_e_outras_ferramentas_vao_pelo_original(self):
-        chamadas = []
-        original_casa, original_collect = contas.consultar_casa, contas.backend.collect
-        contas.consultar_casa = lambda casa: None
-        contas.backend.collect = lambda account: chamadas.append(account.harness) or {"pools": []}
-        try:
-            contas.coletor_do_painel(self.Conta("antigravity", "/casa/sem-lancador"))
-            contas.coletor_do_painel(self.Conta("claude", "/Users/x/.claude"))
-        finally:
-            contas.consultar_casa, contas.backend.collect = original_casa, original_collect
-        self.assertEqual(chamadas, ["antigravity", "claude"])
 
 
 if __name__ == "__main__":

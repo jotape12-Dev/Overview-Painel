@@ -789,7 +789,7 @@ function comCodigo(texto) {
 }
 function htmlFrentePedido(p, agoraS) {
   var t = Date.parse(p.criada_em);
-  var rec = p.tipo === "pergunta" && p.recomendacao ? '<span class="r">Recomendo: ' + esc(p.recomendacao) + "</span>" : "";
+  var rec = p.recomendacao ? '<span class="r">Recomendo: ' + esc(p.recomendacao) + "</span>" : "";
   var idade = isNaN(t) ? "" : '<span class="q" title="' + esc(quando(p.criada_em)) + '">há ' + esc(haMinutos(agoraS - t / 1000)) + "</span>";
   return lb(0, '<span class="n"></span>') + lb(1, '<span class="t" title="' + esc(p.texto) + '">' + esc(p.texto) + rec + "</span>") + lb(2, idade);
 }

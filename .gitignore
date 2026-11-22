@@ -16,3 +16,8 @@ ensaio/
 __pycache__/
 *.pyc
 .DS_Store
+espelho/
+- varredura-ultima.txt
+.varredura-atual
+.varredura-backend-estado.json
+varredura-ultima.txt

@@ -675,3 +675,26 @@ class NoColetor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreservacaoDaReabertura(unittest.TestCase):
+    def test_leitura_sem_data_preserva_ultima_data_e_atualiza_cota(self):
+        anterior = {"lido_em": 100, "semanal_pct": 90,
+                    "renova_semanal": "11/11 às 00h00", "renova_semanal_epoch": 200}
+        estado = {"sondas": {"Claude": anterior}}
+        cotas.juntar_leituras(estado, {"Claude": {"lido_em": 101, "semanal_pct": 95,
+                                                "renova_semanal": None, "renova_semanal_epoch": None}})
+        leitura = estado["sondas"]["Claude"]
+        self.assertEqual(leitura["semanal_pct"], 95)
+        self.assertEqual(leitura["renova_semanal"], anterior["renova_semanal"])
+        self.assertEqual(leitura["renova_semanal_epoch"], 200)
+        cotas.juntar_leituras(estado, {"Claude": {"lido_em": 102, "renova_semanal": "12/11 às 00h00",
+                                                "renova_semanal_epoch": 300}})
+        self.assertEqual(estado["sondas"]["Claude"]["renova_semanal_epoch"], 300)
+
+    def test_campos_ausentes_ou_vazios_nao_apagam_data(self):
+        estado = {"sondas": {"Claude": {"lido_em": 100, "renova_sessao": "01h00",
+                                         "renova_sessao_epoch": 200}}}
+        cotas.juntar_leituras(estado, {"Claude": {"lido_em": 101, "renova_sessao": ""}})
+        self.assertEqual(estado["sondas"]["Claude"]["renova_sessao"], "01h00")
+        self.assertEqual(estado["sondas"]["Claude"]["renova_sessao_epoch"], 200)

@@ -409,8 +409,9 @@ function duracao(segundos, comSegundos) {
 }
 function dataDoReset(epoch) {
   if (!numero(epoch)) return "sem dados";
+  var r = Math.round(epoch / 60) * 60;
   var p = {};
-  FORMATO_DATA.formatToParts(new Date(epoch * 1000)).forEach(function (x) { p[x.type] = x.value; });
+  FORMATO_DATA.formatToParts(new Date(r * 1000)).forEach(function (x) { p[x.type] = x.value; });
   return (p.weekday || "").replace(".", "") + " " + p.day + "/" + p.month + " " + p.hour + ":" + p.minute;
 }
 function reabre(b, agoraS) {

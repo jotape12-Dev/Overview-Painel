@@ -77,6 +77,9 @@ def descobrir_socket_maestri():
     return None
 
 
+IDADE_MAXIMA_SCROLLBACK_S = 120
+
+
 def tela_do_scrollback(nome):
     """Fallback para ler a tela diretamente do scrollback do workspace do Maestri."""
     try:
@@ -95,12 +98,31 @@ def tela_do_scrollback(nome):
                     if sbf:
                         sb_path = os.path.join(ws, "terminals", sbf)
                         if os.path.exists(sb_path):
+                            # O Maestri só grava o scrollback de vez em quando; um arquivo velho mostra uma tela que já não existe.
+                            idade = time.time() - os.path.getmtime(sb_path)
+                            if idade > IDADE_MAXIMA_SCROLLBACK_S:
+                                return None, "scrollback de %d min atrás; um terminal não lê a si mesmo (rode o coletor em outro terminal ligado a este)" % (idade // 60)
                             with open(sb_path, encoding="utf-8") as sbf_file:
                                 lines = json.load(sbf_file)
                             return "\n".join(item.get("text", "") for item in lines), None
     except Exception as erro:
         return None, "scrollback inacessível: %s" % erro
     return None, "terminal não encontrado nos workspaces do Maestri"
+
+
+IDADE_MAXIMA_ESPELHO_S = 60
+
+
+def tela_do_espelho(nome):
+    """(texto, None) se espelho/<nome>.txt existe e é recente; (None, motivo) se existe mas está velho; (None, None) se não existe."""
+    caminho = Path(__file__).resolve().parent / "espelho" / (comum.slug(nome) + ".txt")
+    try:
+        idade = time.time() - caminho.stat().st_mtime
+        if idade > IDADE_MAXIMA_ESPELHO_S:
+            return None, "espelho da tela parado há %d s (o terminal Espelho caiu?)" % idade
+        return caminho.read_text(encoding="utf-8", errors="replace"), None
+    except OSError:
+        return None, None
 
 
 def tela_do_maestri(nome):
@@ -132,6 +154,14 @@ def tela_do_maestri(nome):
         motivo_check = "maestri check não respondeu em %d s" % ESPERA_MAESTRI
     except OSError as erro:
         motivo_check = "maestri check não rodou: %s" % erro
+
+    # Um terminal não lê a si mesmo. O terminal "Espelho" (ligado a ele pelo Maestri) grava a tela dele em
+    # espelho/<nome>.txt a cada 10 s; vale se for recente.
+    texto_es, motivo_es = tela_do_espelho(nome)
+    if texto_es is not None:
+        return texto_es, None
+    if motivo_es:
+        motivo_check = motivo_es
 
     # Se o maestri check não conseguir (ex.: falta de corda direta no canvas ou lendo a si mesmo), tenta scrollback
     texto_sb, motivo_sb = tela_do_scrollback(nome)
@@ -388,7 +418,7 @@ def montar(mapa, leituras, estado_prs, cotas_da_passada, fio_da_sonda, args, fot
         "vingadores": vingadores,
         "cotas": grupos,
         "contas": modulo_contas.para_a_pagina(foto_contas, mapa, grupos, momento.timestamp(),
-                                              consultadas=foto_contas is not None),
+                                              consultadas=foto_contas is not None, leituras=leituras),
         "sonda": sonda_para_a_pagina(fio_da_sonda, args),
         "prs": {
             "consultado": estado_prs.consultar,

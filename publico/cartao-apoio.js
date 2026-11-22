@@ -49,7 +49,8 @@ function diaDoCorte(epoch, fuso) { return formato("dia|" + fuso, { timeZone: fus
 function cortes(b, fuso) {
   var cinco = b.tipo === "5h", n = cinco ? 5 : 7, duracaoS = b.janela_min * 60;
   if (!numero(b.renova_epoch) || !(duracaoS > 0)) return [];
-  var inicio = b.renova_epoch - duracaoS, passo = duracaoS / n, lista = [];
+  var renova = Math.round(b.renova_epoch / 60) * 60;
+  var inicio = renova - duracaoS, passo = duracaoS / n, lista = [];
   for (var i = 0; i < n; i++) {
     var e = inicio + i * passo;
     lista.push({ rotulo: cinco ? horaDoCorte(e, fuso) : diaDoCorte(e, fuso), inicio: e });

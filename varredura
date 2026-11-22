@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Varredura só de leitura do que exige ação: menções e pedidos no GitHub e comentários nos cartões do Trello.
+
+Uso: varredura [--horas N]     (padrão: 24)
+
+- GitHub: `gh api notifications` (não marca nada como lido) e, de cada PR citado, o último comentário.
+- Trello: comentários do quadro nas últimas N horas (chaves em frila-backend/.env; nunca são impressas).
+Nada é escrito em lugar nenhum. A saída é um resumo curto para o worker da varredura repassar à Marika.
+"""
+import json
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ENV = Path(__file__).resolve().parent.parent / "frila-backend" / ".env"
+HORAS = int(sys.argv[sys.argv.index("--horas") + 1]) if "--horas" in sys.argv else 24
+RAZOES_DE_ACAO = {"mention", "review_requested", "assign", "comment", "team_mention", "author"}
+
+
+def ler_env():
+    env = {}
+    for linha in ENV.read_text(encoding="utf-8").splitlines():
+        if "=" in linha and not linha.lstrip().startswith("#"):
+            chave, _, valor = linha.partition("=")
+            env[chave.replace("export ", "").strip()] = valor.strip().strip("\"'")
+    return env
+
+
+def gh(*args):
+    p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+    return json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else []
+
+
+def github():
+    desde = (datetime.now(timezone.utc) - timedelta(hours=HORAS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    itens = gh("api", "notifications?all=false&since=" + desde)
+    acao, ci = [], []
+    for n in itens:
+        alvo = (n["subject"].get("url") or "").rstrip("/").split("/")[-1]
+        linha = "%s %s#%s %s" % (n["reason"], n["repository"]["name"], alvo, n["subject"]["title"][:70])
+        (acao if n["reason"] in RAZOES_DE_ACAO else ci).append(linha)
+    print("== GitHub: %d que pedem ação, %d de CI/outros (últimas %dh)" % (len(acao), len(ci), HORAS))
+    for linha in acao:
+        print("  AÇÃO  " + linha)
+    for linha in sorted(set(ci)):
+        print("  ci    " + linha)
+
+
+def trello():
+    env = ler_env()
+    faltam = [k for k in ("TRELLO_API_KEY", "TRELLO_TOKEN", "TRELLO_BOARD_ID") if not env.get(k)]
+    if faltam:
+        print("== Trello: sem leitura (faltam no .env: %s)" % ", ".join(faltam))
+        return
+    desde = (datetime.now(timezone.utc) - timedelta(hours=HORAS)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    q = urllib.parse.urlencode({"key": env["TRELLO_API_KEY"], "token": env["TRELLO_TOKEN"],
+                                "filter": "commentCard", "since": desde, "limit": 100})
+    url = "https://api.trello.com/1/boards/%s/actions?%s" % (env["TRELLO_BOARD_ID"], q)
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            acoes = json.load(r)
+    except Exception as erro:
+        print("== Trello: sem leitura (%s)" % type(erro).__name__)
+        return
+    print("== Trello: %d comentários nas últimas %dh" % (len(acoes), HORAS))
+    for a in acoes:
+        d = a.get("data", {})
+        quem = a.get("memberCreator", {}).get("username", "?")
+        print("  %s %s [%s] %s" % (a["date"][5:16], quem, d.get("card", {}).get("shortLink", "?"),
+                                   " ".join(d.get("text", "").split())[:140]))
+
+
+if __name__ == "__main__":
+    github()
+    trello()

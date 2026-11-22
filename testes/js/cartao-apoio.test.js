@@ -73,6 +73,20 @@ test('cortes da Semana: sete dias contados desde o início do período, não do 
   assert.equal(c.length, 7);
 });
 
+test('cortes da Semana: renova_epoch a 1 s da meia-noite arredonda para o dia real', () => {
+  const c = Apoio.cortes(
+    { tipo: 'semana', janela_min: 10080, renova_epoch: 1794365999.675475 },
+    'America/Sao_Paulo'
+  );
+  assert.deepEqual(c.map((x) => x.rotulo), ['qua', 'qui', 'sex', 'sáb', 'dom', 'seg', 'ter']);
+});
+
+test('cortes das 5 horas: minuto cheio não muda nem altera o minuto', () => {
+  const epoch14h54 = Date.UTC(2026, 9, 8, 17, 54, 0) / 1000; // 14:54 BRT
+  const c = Apoio.cortes({ tipo: '5h', janela_min: 300, renova_epoch: epoch14h54 }, 'America/Sao_Paulo');
+  assert.deepEqual(c.map((x) => x.rotulo), ['09:54', '10:54', '11:54', '12:54', '13:54']);
+});
+
 test('sem hora de renovar ou sem duração não há cortes', () => {
   assert.deepEqual(Apoio.cortes({ tipo: '5h', janela_min: 300, renova_epoch: null }), []);
   assert.deepEqual(Apoio.cortes({ tipo: 'semana', janela_min: 0, renova_epoch: RENOVA }), []);
