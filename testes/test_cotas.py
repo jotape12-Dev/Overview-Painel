@@ -68,6 +68,15 @@ def passada(estado, agora, **leituras):
 
 
 class Agrupamento(unittest.TestCase):
+    def test_agy_preso_em_trabalhando_nao_passa_na_frente_da_cli(self):
+        estado = cotas.estado_vazio()
+        preso = lido("agy", estado="trabalhando", cinco=79, semana=67)
+        passada(estado, T0, thor=preso)
+        cli = {"lido_em": T0 + 3600, "origem": "cli", "terminal": "Antigravity", "sessao_5h_pct": 0, "semanal_pct": 0}
+        cotas.juntar_leituras(estado, {"k@example.com · Gemini": cli})
+        grupos = passada(estado, T0 + 3610, thor=preso)[2]
+        self.assertEqual(grupos["k@example.com · Gemini"]["sessao_5h_pct"], 0)
+
     def test_o_grupo_mostra_a_leitura_mais_recente(self):
         estado = cotas.estado_vazio()
         # 20h03: o Tony trabalha e para com 2% e 55%. O Fury está parado, com números mais velhos.

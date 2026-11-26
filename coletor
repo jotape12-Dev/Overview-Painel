@@ -447,7 +447,7 @@ def gravar(dados, saida):
 
 
 def resumo(dados):
-    sem = [v["nome"] for v in dados["vingadores"] if v["leitura"] != "ok"]
+    sem = ["%s: %s" % (v["nome"], (v.get("motivo") or "?")[:70]) for v in dados["vingadores"] if v["leitura"] != "ok"]
     trabalhando = sum(1 for v in dados["vingadores"] if v["estado"] == "trabalhando")
     texto = "%s  telas: %d lidas, %d trabalhando" % (
         dados["gerado_em"][11:19], len(dados["vingadores"]) - len(sem), trabalhando)

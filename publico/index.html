@@ -755,7 +755,9 @@ function desenharPrs(agoraS) {
     texto = '<span class="erro">▲ GitHub não lido: ' + esc(p.erro) + "</span>" +
             (p.lido_em_epoch ? " · mostrando a leitura de " + esc(haMinutos(agoraS - p.lido_em_epoch)) + " atrás" : "");
   } else if (p.lido_em_epoch) {
-    texto = "PRs e CI lidos há " + esc(haMinutos(agoraS - p.lido_em_epoch)) + " (a cada " + Math.round(p.intervalo_s / 60) + " min)";
+    var idadePrs = agoraS - p.lido_em_epoch, limitePrs = 2 * (p.intervalo_s || 180);   /* duas consultas sem renovar */
+    texto = "PRs e CI lidos há " + esc(haMinutos(idadePrs)) + " (a cada " + Math.round(p.intervalo_s / 60) + " min)";
+    if (idadePrs >= limitePrs) texto = '<span class="erro">▲ ' + texto + " · leitura velha, o estado dos PRs pode ter mudado</span>";
   } else texto = "PRs e CI: primeira leitura em andamento";
   por(el("pe-prs"), texto);
   var caixa = el("semdono");
