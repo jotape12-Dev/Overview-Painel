@@ -1024,14 +1024,15 @@ function tique(agoraS) {
     var card = cards[id], c = card.conta;
     var observado = null;
     card.barras.forEach(function (b) { if (b.dados && numero(b.dados.lido_em_epoch) && (observado === null || b.dados.lido_em_epoch > observado)) observado = b.dados.lido_em_epoch; });
-    /* Inativo: a leitura mais nova passou de duas consultas sem renovar (10 min no Claude e no Codex,
-       40 no Antigravity; 5 h para número vindo da tela). Carência de propósito: um atraso de uma
-       consulta não vira aviso. Sem cor no card: só a órbita e o texto no pé. */
+    /* Leitura velha: é a idade do número, não a atividade do agente. O Maestri consulta o uso a cada 5 min
+       (Claude e Codex) ou 10 (Antigravity), três vezes menos quando está em segundo plano, e só com os anéis
+       de uso na tela. O limite cobre esse atraso normal (20 min, 40 no Antigravity; 5 h para número vindo
+       da tela). Sem cor no card: só a órbita e o texto no pé. */
     var daCli = card.barras.some(function (b) { return b.dados && b.dados.origem === "cli"; });
-    var limite = daCli ? 2 * (c.intervalo_s || INTERVALO_PADRAO[c.ferramenta] || 300) : 5 * 3600;
+    var limite = daCli ? 4 * (INTERVALO_PADRAO[c.ferramenta] || 300) / (c.ferramenta === "agy" ? 2 : 1) : 5 * 3600;
     var velho = observado !== null && agoraS - observado >= limite;
     card.no.classList.toggle("is-stale", velho);
-    var aviso = velho ? "inativo " + idade(agoraS - observado) : (c.erro ? "última consulta não concluída (" + (c.erro_detalhe || "falhou") + ")" : "");
+    var aviso = velho ? "cota lida " + idade(agoraS - observado) : (c.erro ? "última consulta não concluída (" + (c.erro_detalhe || "falhou") + ")" : "");
     oculto(card.orbita, !velho);
     texto(card.estadoTexto, aviso);
     oculto(card.estado, !aviso);
