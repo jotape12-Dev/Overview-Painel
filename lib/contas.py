@@ -1,25 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Cota das contas pela CLI de cada ferramenta, sem token de IA e sem mandar tecla a terminal nenhum.
+"""Cota das contas, lida do que o próprio Maestri já mediu (lib/maestri_uso.py), sem rodar CLI nenhuma.
 
-É o modelo do dashboard de cotas de fbtostadev (pasta cotas/, licença MIT, origem em cotas/ORIGEM.txt).
-Em vez de ler a status line das telas ou de digitar /usage num terminal parado (a sonda), o coletor
-pergunta à própria CLI, por um comando administrativo que não gera texto e não gasta cota:
-  - Codex: `codex app-server` com `account/read` e `account/rateLimits/read`; entre consultas, um
-    leitor passivo acompanha os `token_count` das sessões em CODEX_HOME/sessions;
-  - Claude Code: `claude auth status --json` e `claude -p /usage --output-format stream-json`, que
-    devolve sessão, semanal geral e a semanal por modelo;
-  - Antigravity: `agy -p /quota --output-format json`, uma vez por máquina a cada 20 minutos: a CLI
-    só consulta a conta ativa, e o e-mail que ela registra no log diz de quem é o resultado.
-As contas vêm dos processos que rodam dentro dos terminais do tmux (TMUX_PANE no ambiente de cada
-um), agrupadas por diretório de login e e-mail. Cada conta sabe quais agentes a usam: é por aí que
-ela vira os grupos de cota do painel (agentes.json, grupo_cota).
-
-Este módulo só adapta o original ao painel: liga a descoberta aos terminais do mapa (agentes.json),
-traduz o resultado para as leituras de cota por grupo (lib/cotas.py, o mesmo lugar em que a sonda
-entra) e monta os cards da página.
+Nenhum comando `claude`, `codex` ou `agy` é executado aqui: as consultas por CLI abriam Keychain e login do
+Google. Este módulo só traduz a foto de contas (formato do dashboard de cotas de fbtostadev, pasta cotas/,
+licença MIT, origem em cotas/ORIGEM.txt) para as leituras de cota por grupo (lib/cotas.py, o mesmo lugar em
+que a sonda entra) e para os cards da página.
 """
+import re
 import json
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -28,87 +18,56 @@ if str(RAIZ / "cotas") not in sys.path:
     sys.path.insert(0, str(RAIZ / "cotas"))
 
 import backend      # noqa: E402  (cotas/backend.py, de fbtostadev)
-import discovery    # noqa: E402  (cotas/discovery.py)
-from terminais import Tmux   # noqa: E402
+import cota_direta  # noqa: E402  (lib/cota_direta.py)
+import maestri_uso  # noqa: E402  (lib/maestri_uso.py)
 
 FERRAMENTA = {"codex": "codex", "claude": "claude", "antigravity": "agy"}       # harness -> ferramenta do mapa
 NOME = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
 INTERVALOS = dict(backend.INTERVALS)           # segundos entre consultas, por harness
 POOL_DO_SUFIXO = (("Gemini", "gemini"), ("Claude/GPT", "3p"))    # grupo do painel -> pool do Antigravity
 JANELA_MIN = {"5h": 300, "semana": 10080}
-
-
-# ---------------------------------------------------------------- descoberta
-
-class DescobertaDoTmux(discovery.TmuxDiscovery):
-    """Os terminais do tmux apontados pelo mapa (campo "terminal" de cada agente, ou o próprio nome)."""
-
-    def __init__(self, mapa, terminais=None, process_reader=discovery.read_processes):
-        self.terminais = terminais or Tmux(mapa)
-        self.mapa = mapa
-        super().__init__(self.terminais_do_mapa, process_reader)
-
-    def terminais_do_mapa(self):
-        encontrados = []
-        for agente in self.mapa.get("agentes", []):
-            painel = self.terminais.painel(agente["nome"])
-            if painel:
-                encontrados.append({"id": painel, "name": agente["nome"], "status": "running"})
-        return encontrados
-
-    def __call__(self):
-        return juntar_terminais_da_mesma_casa(super().__call__())
-
-
-def juntar_terminais_da_mesma_casa(contas):
-    """Uma casa do Antigravity (HOME) é um login só. A descoberta lê o e-mail do log de autenticação que o
-    processo tem aberto; o agy reaberto sem novo login não tem esse log, saía sem e-mail e virava um segundo
-    card da mesma conta ("sem dados"). Ele entra no card do irmão da mesma casa que provou o e-mail, desde que
-    a casa tenha um e-mail só. Sem irmão que prove, continua como está (a descoberta não adivinha)."""
-    provadas = {}
-    for c in contas:
-        if c.harness == "antigravity" and c.account_dir and c.email:
-            provadas.setdefault(c.account_dir, []).append(c)
-    resultado = []
-    for c in contas:
-        if c.harness == "antigravity" and c.account_dir and not c.email:
-            irmaos = provadas.get(c.account_dir, [])
-            if len({i.email for i in irmaos}) == 1:
-                irmaos[0].terminals = sorted(set(irmaos[0].terminals) | set(c.terminals))
-                continue
-        resultado.append(c)
-    return resultado
+PROVISORIA_FOLGA_S = 60                        # folga, em segundos, para dizer que o período ainda não começou
 
 
 class Contas:
-    """O painel de cotas de fbtostadev, rodando dentro do coletor. `atualizar` dispara as consultas que
-    estão na hora (em segundo plano, uma por conta por vez) e `foto` devolve o estado, sem HTTP."""
+    """As contas do painel, lidas do que o próprio Maestri já mediu (lib/maestri_uso.py).
 
-    def __init__(self, mapa, coletor=None, leitor_de_processos=None, terminais=None):
+    Não roda `claude`, `codex` nem `agy`, e não toca em Keychain, navegador ou casa antiga de conta: as
+    consultas por CLI (CasasDoAntigravity, consultar_casa) abriam o login do Google pedindo senha. O Maestri
+    mantém o uso de cada conta atualizado; aqui só se lê o arquivo dele a cada passada."""
+
+    def __init__(self, mapa, raiz_do_maestri=None, coletor=None, leitor_de_processos=None, casas=None):
         self.mapa = mapa
-        self.descoberta = DescobertaDoTmux(mapa, terminais, leitor_de_processos or discovery.read_processes)
-        self.painel = backend.Dashboard(self.descoberta.workspace, self.descoberta,
-                                        collector=coletor or backend.collect,
-                                        preferences_path=RAIZ / "cotas" / "preferences.json")
+        self._foto = {"workspace": {}, "accounts": []}
+        self.leitor = cota_direta.LeitorDireto()
 
     def atualizar(self, esperar=False):
-        self.painel.refresh(wait=esperar)
+        # A cota é da conta: pergunta ao provedor, conta por conta, em segundo plano (a cada 5 min).
+        # O que o Maestri já mediu continua valendo como reserva e quando for mais novo.
+        self.leitor.atualizar_se_for_hora(esperar=esperar)
+        self._foto = maestri_uso.foto(self.mapa, diretas=self.leitor.foto())
 
     def foto(self):
-        return self.painel.state()
+        return self._foto
 
     def fechar(self):
-        self.painel.close()
+        pass
 
 
 # ---------------------------------------------------------------- tradução para o painel
+
+def arredondar_minuto(epoch):
+    if not isinstance(epoch, (int, float)):
+        return epoch
+    return round(float(epoch) / 60) * 60
+
 
 def renova_pt(epoch, agora):
     """epoch -> '16h19' (hoje) ou '13/10 às 09h59', o formato que a sonda já usava."""
     if epoch is None:
         return None
     try:
-        momento = datetime.fromtimestamp(float(epoch)).astimezone()
+        momento = datetime.fromtimestamp(arredondar_minuto(epoch)).astimezone()
         hoje = datetime.fromtimestamp(float(agora)).astimezone()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
@@ -127,8 +86,20 @@ def base_do_grupo(grupo):
     return grupo.rsplit(" · ", 1)[0] if " · " in grupo else grupo
 
 
+def janela_provisoria(usado_pct, renova_epoch, lido_em_epoch, janela_min):
+    """True quando o período ainda não começou: uso zero e hora de renovar colada em "leitura + duração".
+
+    Sem uso, a fonte não tem um período de verdade e só projeta um a partir de agora; o card mostra "Ainda sem uso"
+    em vez de um relógio que não existe. É o mesmo critério do quota-board em Node (provisional, em board.js)."""
+    if usado_pct != 0 or isinstance(usado_pct, bool):
+        return False
+    if not isinstance(renova_epoch, (int, float)) or not isinstance(lido_em_epoch, (int, float)):
+        return False
+    return abs(renova_epoch - (lido_em_epoch + janela_min * 60)) <= PROVISORIA_FOLGA_S
+
+
 def agentes_da_conta(conta, mapa):
-    """Os Agentes do mapa cujo terminal está nesta conta, na ordem do mapa."""
+    """Os agentes do mapa cujo terminal está nesta conta, na ordem do mapa."""
     nomes = set(conta.get("terminals") or [])
     ferramenta = FERRAMENTA.get(conta.get("harness"))
     return [v for v in mapa["agentes"] if v["nome"] in nomes and v.get("ferramenta") == ferramenta]
@@ -140,7 +111,7 @@ def janelas_da_conta(conta, mapa):
     {grupo: {"rotulo": sufixo ou None, "5h": janela|None, "semana": janela|None, "so_semana": bool}}
     A janela é a do pool da CLI ({used_percent, remaining_percent, resets_at, window_minutes}) ou
     None quando a CLI não trouxe. No Antigravity, cada conta tem dois grupos (Gemini e Claude/GPT);
-    no Claude, a semanal por modelo (Opus) vira um grupo só de semanal.
+    no Claude, a semanal por modelo (Fable) vira um grupo só de semanal.
     """
     vs = agentes_da_conta(conta, mapa)
     pools = {p.get("id"): p for p in (conta.get("pools") or []) if isinstance(p, dict)}
@@ -164,6 +135,8 @@ def janelas_da_conta(conta, mapa):
     for v in vs:
         if v["grupo_cota"] not in chaves:
             chaves.append(v["grupo_cota"])
+    if not chaves and conta.get("harness") == "codex" and re.fullmatch(r"Codex \d+", conta.get("email") or ""):
+        chaves = [conta["email"]]       # conta sem terminal: o card leva o nome dela, sem misturar com a outra
     if not chaves:
         chaves = [NOME.get(conta.get("harness"), "conta")]
     for grupo in chaves:
@@ -193,16 +166,18 @@ def leituras_para_cotas(foto, mapa, agora):
             cinco, semana = j["5h"], j["semana"]
             if cinco is None and semana is None:
                 continue
+            cinco_epoch = arredondar_minuto((cinco or {}).get("resets_at"))
+            semana_epoch = arredondar_minuto((semana or {}).get("resets_at"))
             leituras[grupo] = {
                 "lido_em": int(observado),
                 "origem": "cli",
                 "terminal": NOME.get(conta.get("harness"), "CLI"),      # a "fonte" que a página mostra
                 "sessao_5h_pct": pct(cinco),
                 "semanal_pct": pct(semana),
-                "renova_sessao": renova_pt((cinco or {}).get("resets_at"), agora),
-                "renova_semanal": renova_pt((semana or {}).get("resets_at"), agora),
-                "renova_sessao_epoch": (cinco or {}).get("resets_at"),
-                "renova_semanal_epoch": (semana or {}).get("resets_at"),
+                "renova_sessao": renova_pt(cinco_epoch, agora),
+                "renova_semanal": renova_pt(semana_epoch, agora),
+                "renova_sessao_epoch": cinco_epoch,
+                "renova_semanal_epoch": semana_epoch,
             }
     return leituras
 
@@ -227,7 +202,7 @@ def _sem_fantasmas(contas):
     return provadas
 
 
-def cartoes(foto, mapa, grupos_do_painel, agora):
+def cartoes(foto, mapa, grupos_do_painel, agora, leituras=None):
     """Um card por conta, com uma barra por janela de cota, pronto para a página.
 
     O número de cada barra é o do grupo resolvido pelo painel (lib/cotas.py): a leitura mais recente
@@ -238,9 +213,12 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
     for conta in sorted(_sem_fantasmas((foto or {}).get("accounts") or []), key=lambda c: _posicao(c, mapa)):
         harness = conta.get("harness")
         vs = agentes_da_conta(conta, mapa)
+        titular = vs[0] if len(vs) == 1 else {}
+        leitura = (leituras or {}).get(titular.get("nome"), {})
         janelas = janelas_da_conta(conta, mapa)
         observado = conta.get("observed_at") if isinstance(conta.get("observed_at"), (int, float)) else None
         barras = []
+        sem_rotulo = [g for g, jj in janelas.items() if not jj["rotulo"]]
         for grupo, j in janelas.items():
             g = grupos_do_painel.get(grupo) if isinstance(grupos_do_painel, dict) else None
             g = g if isinstance(g, dict) else {}
@@ -250,6 +228,8 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
                 janela = j.get(tipo)
                 campo = "sessao_5h_pct" if tipo == "5h" else "semanal_pct"
                 barra = {"grupo": grupo, "tipo": tipo,
+                         # a aba do card: "Gemini", "Claude/GPT", o modelo da semanal própria; vazio no grupo principal
+                         "grupo_rotulo": j["rotulo"] or (grupo if len(sem_rotulo) > 1 else ""),
                          "rotulo": ("5h" if tipo == "5h" else "Semana") + (" · " + j["rotulo"] if j["rotulo"] else ""),
                          "usado_pct": None, "renova_epoch": None, "janela_min": JANELA_MIN[tipo],
                          "origem": None, "evidencia": None, "lido_em_epoch": None, "fonte": None,
@@ -263,7 +243,17 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
                 renova = janela.get("resets_at") if (janela is not None and observado is not None) else None
                 if renova is None:
                     renova = g.get("renova_sessao_epoch" if tipo == "5h" else "renova_semanal_epoch")
+                renova = arredondar_minuto(renova)
                 barra["renova_epoch"] = renova if isinstance(renova, (int, float)) else None
+                # "não começou" só vale se o número da barra é desta mesma consulta: o uso lido na tela, ou numa
+                # consulta anterior, não se junta com o período que esta janela descreve
+                mesma_consulta = (janela is not None and observado is not None and barra["origem"] == "cli"
+                                  and barra["lido_em_epoch"] == int(observado))
+                nao_comecou = mesma_consulta and bool(janela.get("sem_periodo")) and barra["usado_pct"] == 0
+                if nao_comecou:
+                    barra["renova_epoch"] = None        # a hora guardada era de um período anterior
+                barra["provisorio"] = nao_comecou or (mesma_consulta and janela.get("resets_at") is not None
+                    and janela_provisoria(barra["usado_pct"], barra["renova_epoch"], observado, barra["janela_min"]))
                 barras.append(barra)
         titulo = base_do_grupo(next(iter(janelas))) if janelas else NOME.get(harness, "conta")
         lista.append({
@@ -275,12 +265,14 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
             "plano": conta.get("plan"),
             "agentes": [v["nome"] for v in vs],
             "terminais": list(conta.get("terminals") or []),
-            "modelo": conta.get("model"),
-            "esforco": conta.get("effort"),
+            "modelo": conta.get("model") or leitura.get("modelo") or titular.get("modelo"),
+            "esforco": conta.get("effort") or leitura.get("esforco") or titular.get("esforco"),
             "consultando": bool(conta.get("querying")),
             "erro": conta.get("error"),
             "erro_detalhe": conta.get("error_detail"),
             "situacao": conta.get("status"),
+            "fonte": conta.get("fonte"),
+            "aviso": conta.get("aviso"),
             "lido_em_epoch": int(observado) if observado is not None else None,
             "proxima_consulta_epoch": conta.get("next_refresh_at"),
             "keychain_limitado": bool(conta.get("keychain_limited")),
@@ -289,14 +281,15 @@ def cartoes(foto, mapa, grupos_do_painel, agora):
     return lista
 
 
-def para_a_pagina(foto, mapa, grupos_do_painel, agora, consultadas=True):
+def para_a_pagina(foto, mapa, grupos_do_painel, agora, consultadas=True, leituras=None):
     """O bloco "contas" do dados.json."""
     if not consultadas or foto is None:
-        return {"consultadas": False, "erro": None, "intervalos_s": INTERVALOS, "lista": []}
+        return {"consultadas": False, "erro": None, "canvas": None, "intervalos_s": INTERVALOS, "lista": []}
     erro = foto.get("discovery_error")
     return {
         "consultadas": True,
-        "erro": "não foi possível ler os terminais do tmux; última lista mantida" if erro else None,
+        "erro": "não foi possível ler os terminais do canvas; última lista mantida" if erro else None,
+        "canvas": (foto.get("workspace") or {}).get("name"),
         "intervalos_s": INTERVALOS,
-        "lista": cartoes(foto, mapa, grupos_do_painel, agora),
+        "lista": cartoes(foto, mapa, grupos_do_painel, agora, leituras=leituras),
     }

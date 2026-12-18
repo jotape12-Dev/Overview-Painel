@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Overview-Painel</title>
+<title>Painel ao vivo</title>
 <style>
   /* Tema claro por padrão; escuro pelo sistema ou pelo botão (data-tema no <html>).
      Cor só carrega significado, e sempre com um símbolo ou uma palavra junto:
@@ -57,7 +57,24 @@
   :focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
 
   /* ---------- topo ---------- */
-  .topo { display: flex; align-items: baseline; gap: 16px; margin: 0 0 12px; min-height: 24px; }
+  .topo { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; margin: 0 0 12px; min-height: 24px; }
+  .visoes {
+    display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+    background: var(--sup); border: 1px solid var(--fio-forte); border-radius: 8px;
+  }
+  .visao-aba {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 6px;
+    font-size: 12.5px; font-weight: 500; color: var(--tinta2); text-decoration: none; white-space: nowrap;
+  }
+  .visao-aba:hover { color: var(--tinta); }
+  .visao-aba[aria-current="page"] { background: var(--sup2); color: var(--tinta); font-weight: 600; }
+  .aba-conta {
+    display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px;
+    padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    font-variant-numeric: tabular-nums; background: var(--voce-fundo); color: var(--voce-tinta);
+  }
+  .aba-conta[hidden] { display: none; }
+  #agentes[hidden], #contas[hidden], #precisa[hidden], #privacidade[hidden] { display: none; }
   .so-leitor { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .resumo { color: var(--tinta2); font-size: 14px; font-variant-numeric: tabular-nums; }
   .resumo b { color: var(--tinta); font-weight: 600; }
@@ -79,6 +96,7 @@
     opacity: 0.45; border-radius: 4px; line-height: 1; transition: opacity 0.15s ease, color 0.15s ease;
   }
   button#refresh:hover { opacity: 0.95; color: var(--tinta); }
+  button#refresh:disabled, button#refresh:disabled:hover { opacity: .25; cursor: default; }
   button#refresh:focus-visible { outline: 2px solid var(--fio-forte); outline-offset: 2px; opacity: 1; }
   button#refresh.girando svg {
     animation: girar-refresh 0.8s linear infinite;
@@ -113,7 +131,28 @@
   .cabeca { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 16px 6px; }
   .cabeca .nota { color: var(--apagado); font-size: 11px; }
 
-  /* ---------- quadro dos Agentes: linhas com frente e verso ----------
+  /* ---------- fila de produção ---------- */
+  #fila { padding: 6px 16px 12px; }
+  #fila[hidden] { display: none; }
+  #fila h2 { padding: 8px 0 4px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--apagado); }
+  .tarefa + .tarefa { margin-top: 10px; }
+  .tarefa h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .tarefa h3 a { color: var(--voce-tinta); }
+  .etapas, .depois { list-style: none; margin: 0; padding: 0; }
+  .etapas li { display: grid; grid-template-columns: 16px minmax(0, 220px) minmax(0, 140px) minmax(0, 1fr); column-gap: 10px; padding: 2px 0; color: var(--tinta2); }
+  .etapas li > span { overflow-wrap: anywhere; }
+  .etapas .feita .sinal { color: var(--bom-tinta); }
+  .etapas .fazendo { color: var(--tinta); font-weight: 600; }
+  .etapas .fazendo .sinal { color: var(--voce-tinta); }
+  .etapas .esperando .sinal, .etapas .esperando .obs { color: var(--aviso-tinta); }
+  .etapas .obs { font-weight: 400; }
+  .depois li { padding: 2px 0; color: var(--tinta2); overflow-wrap: anywhere; }
+  .depois small { color: var(--apagado); }
+  .aviso-fila { margin: 4px 0 0; color: var(--aviso-tinta); }
+  .nada-fila { margin: 0; padding: 8px 0; color: var(--apagado); }
+  @media (max-width: 560px) { .etapas li { grid-template-columns: 16px minmax(0, 1fr) auto; } .etapas .obs { grid-column: 2 / -1; } }
+
+  /* ---------- quadro dos agentes: linhas com frente e verso ----------
      Mesmo modelo dos cards de cota: a frente mostra o mínimo (quem, estado, missão); o clique vira a
      linha e o verso mostra o que a tela diz agora, contexto, PR e CI e previsão. A troca é um pop
      curto da linha e os blocos de texto saltando (o que sai encolhe e some; o que entra vem de baixo). */
@@ -221,7 +260,7 @@
 
   /* ---------- Precisa de você: uma linha por pedido, com verso para o passo a passo ---------- */
   /* O mesmo espaço entre os três blocos (Agentes, cards de cota, Precisa de você). */
-  #principal > section + section { margin-top: 22px; }
+  #principal > section:not([hidden]) ~ section:not([hidden]) { margin-top: 22px; }
   #precisa h3 { margin: 0; padding: 6px 16px 2px; font-size: 11px; font-weight: 500; color: var(--apagado); }
   #precisa h3 small { font-weight: 400; margin-left: 6px; }
   #precisa ol { list-style: none; margin: 0; padding: 0 8px 6px; }
@@ -292,12 +331,16 @@
 
 <header class="topo">
   <h1 class="so-leitor">Agentes</h1>
+  <nav class="visoes" id="visoes" aria-label="Visões">
+    <a class="visao-aba" id="aba-painel" href="#painel">Painel <span class="aba-conta" id="aba-painel-conta" hidden></span></a>
+    <a class="visao-aba" id="aba-fila" href="#fila">Fila <span class="aba-conta" id="aba-fila-conta" hidden></span></a>
+  </nav>
   <div class="resumo" id="resumo"></div>
   <div class="direita">
     <span class="vivo sem" id="vivo"><span class="luz"></span><span id="vivo-texto">Carregando…</span></span>
     <button id="privacidade" type="button" title="Ocultar ou mostrar o miolo dos e-mails nos cards de cota">Privacidade: ligada</button>
     <button id="tema" type="button" title="Trocar entre automático, claro e escuro">Tema: automático</button>
-    <button id="refresh" type="button" aria-label="Atualizar tudo" title="Atualizar tudo">
+    <button id="refresh" type="button" disabled aria-label="Atualizar tudo" title="Atualizar tudo">
       <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.8L2 6" />
         <path d="M2 2.5V6h3.5" />
@@ -314,13 +357,15 @@
 </div>
 
 <main id="principal">
-  <section class="cartao" aria-label="Agentes">
+  <section class="cartao" id="fila" aria-label="Fila de produção" hidden></section>
+
+  <section class="cartao" id="agentes" aria-label="Agentes">
     <div class="cabecalho" aria-hidden="true"><span></span><span>Agente</span><span>Estado</span><span>Missão <small style="font-weight:400">· clique na linha para ver agora, contexto, PR e previsão</small></span></div>
     <div id="linhas" role="list"></div>
     <div class="pe-tabela">
       <div class="semdono" id="semdono" hidden></div>
       <span id="pe-prs"></span>
-      <button class="ordem-propria" id="ordem-propria" type="button" hidden title="Volta à ordem do mapa dos Agentes">Ordem personalizada · restaurar</button>
+      <button class="ordem-propria" id="ordem-propria" type="button" hidden title="Volta à ordem do mapa dos agentes">Ordem personalizada · restaurar</button>
     </div>
   </section>
 
@@ -340,9 +385,9 @@
 </main>
 
 <script>
-/* Overview-Painel. A página não fala com rede nenhuma: lê o dados.js que o coletor grava
-   ao lado dela. É <script>, e não fetch, porque a página abre por file://.
-   Tudo fica dentro de uma função: algumas extensões do navegador criam variáveis globais
+/* Painel de agentes. A página não fala com rede nenhuma: lê o dados.js que o coletor grava
+   ao lado dela. É <script>, e não fetch, porque a página abre por file:// no portal do Maestri.
+   Tudo fica dentro de uma função: as ferramentas do portal do Maestri criam variáveis globais
    (uma delas se chama `el`) e apagariam as daqui. Só window.__painelDados é global. */
 (function () {
 "use strict";
@@ -352,12 +397,17 @@ var JANELA_DO_GRUPO_MS = 30 * 60 * 1000;   /* pedidos com até 30 min entre si f
 var VELHO_DEPOIS_DE_S = 60;      // coletor parado há mais de 1 minuto: aviso com destaque
 var dados = null;
 var abertoEm = Date.now();
-/* Os cards de cota ficam em cotas.js (ao lado), que usa o cartao-apoio.js (a aritmética da cápsula e as regras de privacidade).
-   Os dois são carregados com a hora na URL para o portal não reaproveitar uma versão antiga. Se um arquivo faltar, a página
-   segue sem os cards. */
+/* Os cards de cota ficam em cotas.js (ao lado), o card H1 do quota-board, com o estilo em cartao-cota.css e os módulos prazo.js,
+   capsula.js, privacidade.js e resumo.js, que precisam estar carregados antes. Tudo vem com a hora na URL, para o portal não
+   reaproveitar uma versão antiga. Se um arquivo faltar, a página segue sem os cards. */
 (function () {
-  function puxar(arquivo, depois) { var s = document.createElement("script"); s.src = arquivo + "?t=" + Date.now(); if (depois) s.onload = depois; document.head.appendChild(s); }
-  puxar("cartao-apoio.js", function () { puxar("cotas.js"); });
+  var estilo = document.createElement("link"); estilo.rel = "stylesheet"; estilo.href = "cartao-cota.css?t=" + Date.now(); document.head.appendChild(estilo);
+  var fila = ["prazo.js", "capsula.js", "privacidade.js", "resumo.js", "cotas.js"];
+  (function proximo() {
+    var arquivo = fila.shift();
+    if (!arquivo) return;
+    var s = document.createElement("script"); s.src = arquivo + "?t=" + Date.now(); s.onload = proximo; document.head.appendChild(s);
+  })();
 })();
 
 function el(id) { return document.getElementById(id); }
@@ -589,7 +639,7 @@ function medidorDeContexto(valor, dicaSemDado) {
 }
 function htmlPr(pr, comTitulo) {
   var ci = ROTULO_CI[pr.ci && pr.ci.estado] || ["", ""];
-  var nome = (pr.repo === (window.PAINEL_REPO_PADRAO || "meu-app") ? "" : esc(pr.repo) + " ") + "#" + esc(pr.numero);
+  var nome = (pr.repo === (window.PAINEL_REPO_PADRAO || "app-frontend") ? "" : esc(pr.repo) + " ") + "#" + esc(pr.numero);
   return '<div class="pr" title="' + esc(pr.titulo) + " — " + esc(pr.url) + '"><b>' + nome + "</b>" +
          (pr.rascunho ? ' <span class="vazio">rascunho</span>' : "") +
          '<span class="ci ' + esc(pr.ci ? pr.ci.estado : "") + '">' + (ci[0] ? '<span class="g">' + ci[0] + "</span>" : "") + ci[1] + "</span>" +
@@ -739,6 +789,16 @@ function desenharTabela(agoraS) {
 }
 function plural(n, um, varios) { return "<b>" + n + "</b> " + (n === 1 ? um : varios); }
 function desenharResumo() {
+  if (visaoAtual() === "fila") {
+    var f = dados.fila || {};
+    var agoraN = Array.isArray(f.agora) ? f.agora.length : 0;
+    var depoisN = Array.isArray(f.depois) ? f.depois.length : 0;
+    var paradas = contarParadosNaFila(f);
+    var partesFila = [plural(agoraN, "em andamento", "em andamento"), plural(depoisN, "na fila", "na fila")];
+    if (paradas) partesFila.push('<span class="voce">' + plural(paradas, "parada ou com aviso", "paradas ou com aviso") + "</span>");
+    por(el("resumo"), partesFila.join('<span class="sep">·</span>'));
+    return;
+  }
   var n = { trabalhando: 0, ocioso: 0, indeterminado: 0, sem_leitura: 0 };
   dados.agentes.forEach(function (v) { if (n[v.estado] != null) n[v.estado]++; });
   var p = dados.quadro.pendencias.length;
@@ -755,12 +815,14 @@ function desenharPrs(agoraS) {
     texto = '<span class="erro">▲ GitHub não lido: ' + esc(p.erro) + "</span>" +
             (p.lido_em_epoch ? " · mostrando a leitura de " + esc(haMinutos(agoraS - p.lido_em_epoch)) + " atrás" : "");
   } else if (p.lido_em_epoch) {
-    texto = "PRs e CI lidos há " + esc(haMinutos(agoraS - p.lido_em_epoch)) + " (a cada " + Math.round(p.intervalo_s / 60) + " min)";
+    var idadePrs = agoraS - p.lido_em_epoch, limitePrs = 2 * (p.intervalo_s || 180);   /* duas consultas sem renovar */
+    texto = "PRs e CI lidos há " + esc(haMinutos(idadePrs)) + " (a cada " + Math.round(p.intervalo_s / 60) + " min)";
+    if (idadePrs >= limitePrs) texto = '<span class="erro">▲ ' + texto + " · leitura velha, o estado dos PRs pode ter mudado</span>";
   } else texto = "PRs e CI: primeira leitura em andamento";
   por(el("pe-prs"), texto);
   var caixa = el("semdono");
   if (p.sem_dono && p.sem_dono.length) {
-    por(caixa, '<span class="rotulo">PRs sem Agente identificado</span>' +
+    por(caixa, '<span class="rotulo">PRs sem agente identificado</span>' +
                p.sem_dono.map(function (pr) { return htmlPr(pr, true); }).join(""));
     caixa.hidden = false;
   } else caixa.hidden = true;
@@ -789,7 +851,7 @@ function comCodigo(texto) {
 }
 function htmlFrentePedido(p, agoraS) {
   var t = Date.parse(p.criada_em);
-  var rec = p.tipo === "pergunta" && p.recomendacao ? '<span class="r">Recomendo: ' + esc(p.recomendacao) + "</span>" : "";
+  var rec = p.recomendacao ? '<span class="r">Recomendo: ' + esc(p.recomendacao) + "</span>" : "";
   var idade = isNaN(t) ? "" : '<span class="q" title="' + esc(quando(p.criada_em)) + '">há ' + esc(haMinutos(agoraS - t / 1000)) + "</span>";
   return lb(0, '<span class="n"></span>') + lb(1, '<span class="t" title="' + esc(p.texto) + '">' + esc(p.texto) + rec + "</span>") + lb(2, idade);
 }
@@ -933,6 +995,104 @@ el("precisa-corpo").addEventListener("keydown", function (ev) {
   if (cod && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); copiar(cod); }
 });
 
+/* ---------- fila de produção: só mostra; quem edita é o comando painel-fila ---------- */
+var SINAIS_DA_FILA = { feita: ["✔", "feita"], fazendo: ["▶", "fazendo"], esperando: ["‖", "esperando"], na_fila: ["○", "na fila"] };
+function tituloDaTarefa(t) {
+  if (!t.pr) return esc(t.titulo);
+  var n = "#" + esc(t.pr.numero);
+  var link = /^https:\/\//.test(t.pr.url || "") ? '<a href="' + esc(t.pr.url) + '" target="_blank" rel="noopener">' + n + "</a>" : n;
+  return link + " · " + esc(t.titulo);
+}
+function avisosDaTarefa(t) { return t.avisos.map(function (a) { return '<p class="aviso-fila">▲ ' + esc(a) + "</p>"; }).join(""); }
+function htmlDaEtapa(e) {
+  var s = SINAIS_DA_FILA[e.estado] || SINAIS_DA_FILA.na_fila;
+  var obs = [e.estado === "esperando" ? "esperando " + (e.esperando || "") : "", e.nota || ""].filter(Boolean).join(" · ");
+  return '<li class="' + esc(e.estado) + '"><span class="sinal" role="img" aria-label="' + s[1] + '" title="' + s[1] + '">' + s[0] + "</span><span>" +
+    esc(e.nome) + "</span><span>" + esc(e.quem || "sem executor") + '</span><span class="obs">' + esc(obs) + "</span></li>";
+}
+function htmlDaFila(f) {
+  if (!f) return "";
+  if (f.erro) return '<p class="aviso-fila">▲ ' + esc(f.erro) + "</p>";
+  var html = "";
+  if (f.agora.length) html += "<h2>Agora</h2>" + f.agora.map(function (t) {
+    return '<div class="tarefa"><h3>' + tituloDaTarefa(t) + '</h3><ul class="etapas">' + t.etapas.map(htmlDaEtapa).join("") + "</ul>" + avisosDaTarefa(t) + "</div>";
+  }).join("");
+  if (f.depois.length) html += '<h2>Depois</h2><ol class="depois">' + f.depois.map(function (t) {
+    var comDono = t.etapas.some(function (e) { return e.quem; });
+    return "<li>· " + tituloDaTarefa(t) + (comDono ? "" : " <small>sem executor</small>") + avisosDaTarefa(t) + "</li>";
+  }).join("") + "</ol>";
+  return html;
+}
+/* ---------- visões: Fila e Painel ---------- */
+function visaoDaUrl(hash) {
+  return String(hash || "").toLowerCase() === "#fila" ? "fila" : "painel";
+}
+function visaoAtual() {
+  return visaoDaUrl(typeof location !== "undefined" ? location.hash : "");
+}
+function contarParadosNaFila(f) {
+  if (!f) return 0;
+  if (f.erro) return 1;
+  var total = 0;
+  var lista = (Array.isArray(f.agora) ? f.agora : []).concat(Array.isArray(f.depois) ? f.depois : []);
+  lista.forEach(function (t) {
+    var esperando = Array.isArray(t.etapas) && t.etapas.some(function (e) { return e.estado === "esperando"; });
+    var comAviso = Array.isArray(t.avisos) && t.avisos.length > 0;
+    if (esperando || comAviso) total++;
+  });
+  return total;
+}
+function contarParadosNoPainel(d) {
+  if (!d || !d.quadro || !Array.isArray(d.quadro.pendencias)) return 0;
+  return d.quadro.pendencias.length;
+}
+function atualizarContagemOutraVisao(visao, d) {
+  var abaPainelConta = el("aba-painel-conta");
+  var abaFilaConta = el("aba-fila-conta");
+  if (!abaPainelConta || !abaFilaConta) return;
+  if (visao === "fila") {
+    abaFilaConta.hidden = true;
+    abaFilaConta.textContent = "";
+    var nPainel = contarParadosNoPainel(d);
+    abaPainelConta.hidden = nPainel <= 0;
+    abaPainelConta.textContent = nPainel > 0 ? String(nPainel) : "";
+    abaPainelConta.title = nPainel > 0 ? (nPainel + (nPainel === 1 ? " item em Precisa de você" : " itens em Precisa de você")) : "";
+  } else {
+    abaPainelConta.hidden = true;
+    abaPainelConta.textContent = "";
+    var nFila = contarParadosNaFila(d && d.fila);
+    abaFilaConta.hidden = nFila <= 0;
+    abaFilaConta.textContent = nFila > 0 ? String(nFila) : "";
+    abaFilaConta.title = nFila > 0 ? (nFila + (nFila === 1 ? " tarefa parada ou com aviso na fila" : " tarefas paradas ou com aviso na fila")) : "";
+  }
+}
+function aplicarVisao() {
+  var v = visaoAtual();
+  var ehFila = v === "fila";
+  document.documentElement.setAttribute("data-visao", v);
+  document.title = ehFila ? "Fila de produção — painel ao vivo" : "Painel ao vivo";
+  var abaPainel = el("aba-painel"), abaFila = el("aba-fila");
+  if (abaPainel) { if (ehFila) abaPainel.removeAttribute("aria-current"); else abaPainel.setAttribute("aria-current", "page"); }
+  if (abaFila) { if (ehFila) abaFila.setAttribute("aria-current", "page"); else abaFila.removeAttribute("aria-current"); }
+  if (el("fila")) el("fila").hidden = !ehFila;
+  if (el("agentes")) el("agentes").hidden = ehFila;
+  if (el("contas")) el("contas").hidden = ehFila;
+  if (el("precisa")) el("precisa").hidden = ehFila;
+  if (el("privacidade")) el("privacidade").hidden = ehFila;
+  if (el("rodape") && ehFila) el("rodape").hidden = true;
+  atualizarContagemOutraVisao(v, dados);
+  return v;
+}
+
+function desenharFila() {
+  var no = el("fila"), html;
+  try { html = htmlDaFila(dados.fila); }
+  catch (e) { html = '<p class="aviso-fila">▲ A fila veio num formato que a página não entende.</p>'; }
+  if (!html) html = '<p class="nada-fila">Nenhuma tarefa na fila de produção.</p>';
+  por(no, html);
+  no.hidden = visaoAtual() !== "fila";
+}
+
 function problemasDaSonda() {     /* a sonda só aparece na página quando falha ou bloqueia um terminal */
   var s = dados.sonda;
   if (!s || !s.ligada) return [];
@@ -977,14 +1137,19 @@ function desenhar() {
   }
   alerta.hidden = !velho;
 
-  desenharTabela(agoraS);
+  var visao = aplicarVisao();
   desenharResumo();
-  desenharPrs(agoraS);
-  if (window.__painelContas) window.__painelContas.desenhar(dados.contas, agoraS);    /* cards de cota (cotas.js) */
-  desenharPrecisa(agoraS);
-  var problemas = (dados.quadro.erro ? ["▲ " + esc(dados.quadro.erro)] : []).concat(problemasDaSonda());
-  por(el("rodape"), problemas.length ? '<span class="erro">' + problemas.join(" · ") + "</span>" : "");
-  el("rodape").hidden = !problemas.length;
+  if (visao === "fila") {
+    desenharFila();
+  } else {
+    desenharTabela(agoraS);
+    desenharPrs(agoraS);
+    if (window.__painelContas) window.__painelContas.desenhar(dados.contas, agoraS);    /* cards de cota (cotas.js) */
+    desenharPrecisa(agoraS);
+    var problemas = (dados.quadro.erro ? ["▲ " + esc(dados.quadro.erro)] : []).concat(problemasDaSonda());
+    por(el("rodape"), problemas.length ? '<span class="erro">' + problemas.join(" · ") + "</span>" : "");
+    el("rodape").hidden = !problemas.length;
+  }
 }
 
 /* ---------- leitura dos dados ---------- */
@@ -996,6 +1161,7 @@ window.__painelDados = function (d) {
     pararGiro();
     el("refresh").title = "Atualizar tudo";
   }
+  ajustarRefresh();
   desenhar();
 };
 function carregar() {
@@ -1016,8 +1182,22 @@ function pararGiro() {
   if (btnRefresh) btnRefresh.classList.remove("girando");
 }
 
+/* A porta vem do coletor que gravou estes dados. Sem ela, o botão fica desligado: nunca chama outro painel. */
+function portaDoRefresh() {
+  var p = dados && dados.refresh_porta;
+  return typeof p === "number" && p % 1 === 0 && p > 0 && p < 65536 ? p : null;
+}
+function ajustarRefresh() {
+  if (!btnRefresh) return;
+  var sem = !portaDoRefresh();
+  btnRefresh.disabled = sem;
+  if (sem) btnRefresh.title = "Atualizar tudo indisponível nesta leitura";
+  else if (!refreshEmAndamento && btnRefresh.title !== "Coletor fora do ar") btnRefresh.title = "Atualizar tudo";
+}
+
 function dispararRefresh() {
-  if (refreshEmAndamento) return;
+  var porta = portaDoRefresh();
+  if (!porta || refreshEmAndamento) return;
   refreshEmAndamento = true;
   btnRefresh.classList.add("girando");
   btnRefresh.title = "Atualizando tudo…";
@@ -1026,7 +1206,7 @@ function dispararRefresh() {
     pararGiro();
   }, 15000);
 
-  fetch("http://127.0.0.1:7420/refresh", { method: "POST", mode: "no-cors" })
+  fetch("http://127.0.0.1:" + porta + "/refresh", { method: "POST", mode: "no-cors" })
     .then(function () {
       setTimeout(carregar, 400);
     })
@@ -1064,6 +1244,12 @@ el("tema").addEventListener("click", function () {
   try { localStorage.setItem("painel-tema", tema); } catch (e) { /* idem */ }
 });
 
+window.addEventListener("hashchange", function () {
+  aplicarVisao();
+  if (dados) desenhar();
+});
+
+aplicarVisao();
 carregar();
 setInterval(carregar, LER_A_CADA_MS);
 setInterval(desenhar, 1000);     /* relógios: "atualizado há", "faltam", aviso de dados velhos */

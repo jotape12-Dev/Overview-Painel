@@ -5,6 +5,9 @@ estado das contas é montado à mão, no formato de GET /api/state do original (
 
 Rodar:  python3 -m unittest discover -s testes -v      (na pasta do painel)
 """
+import os
+os.environ["PAINEL_SO_EXEMPLO"] = "1"   # o teste usa o exemplo, não o agents.json de quem roda
+
 import sys
 import time
 import unittest
@@ -19,11 +22,11 @@ import contas   # noqa: E402
 import cotas    # noqa: E402
 
 AGORA = int(datetime(2026, 10, 8, 16, 30, 0).timestamp())      # qui 08/10/2026 16h30, hora local
-MAPA = {"agentes": [
+MAPA = {"workspace": "Equipe", "agentes": [
     {"nome": "Agente 01", "ferramenta": "claude", "conta": "Claude Max 5x", "grupo_cota": "Claude Max 5x"},
     {"nome": "Agente 02", "ferramenta": "claude", "conta": "Claude Max 5x", "grupo_cota": "Claude Max 5x"},
-    {"nome": "Agente 03", "ferramenta": "claude", "conta": "Claude Max 5x · Opus", "grupo_cota": "Claude Max 5x",
-     "semanal_do_modelo": "Opus"},
+    {"nome": "Agente 03", "ferramenta": "claude", "conta": "Claude Max 5x · Fable", "grupo_cota": "Claude Max 5x",
+     "semanal_do_modelo": "Fable"},
     {"nome": "Agente 04", "ferramenta": "codex", "conta": "Codex Plus", "grupo_cota": "Codex Plus"},
     {"nome": "Agente 06", "ferramenta": "agy", "conta": "k@example.com · Gemini", "grupo_cota": "k@example.com · Gemini"},
     {"nome": "Agente 10", "ferramenta": "agy", "conta": "k@example.com · Claude/GPT", "grupo_cota": "k@example.com · Claude/GPT"},
@@ -47,25 +50,25 @@ def conta(harness, terminais, pools, email="x@y.com", observado=AGORA - 60, **ex
 
 CLAUDE = conta("claude", ["Agente 01", "Agente 02", "Agente 03", "Jarvis temporário"], [
     {"id": "main", "five_hour": janela(17, 50 * 60, 300), "weekly": janela(53, 5 * 86400, 10080),
-     "scoped": {"Opus": janela(38, 5 * 86400, 10080)}}], email="c@example.com", plan="max", model="claude-opus-5-5", effort="high")
+     "scoped": {"Fable": janela(38, 5 * 86400, 10080)}}], email="c@example.com", plan="max", model="claude-fable-5-1", effort="high")
 CODEX = conta("codex", ["Agente 04", "Agente 05"], [
     {"id": "codex", "five_hour": janela(0, 4 * 3600, 300), "weekly": janela(45, 6 * 86400, 10080)}], email="a@example.com", plan="plus")
 AGY_LIDA = conta("antigravity", ["Agente 07", "Agente 11"], [
     {"id": "gemini", "five_hour": janela(0, 4 * 3600, 300), "weekly": janela(38.4, 4 * 86400, 10080)},
     {"id": "3p", "five_hour": janela(0, 4 * 3600, 300), "weekly": janela(98.4, 2 * 86400, 10080)}], email="f@example.com")
 AGY_SEM = conta("antigravity", ["Agente 06", "Agente 10"], [], email="k@example.com", observado=None, keychain_limited=True)
-FOTO = {"workspace": {"name": "tmux"}, "updated_at": AGORA, "discovery_error": None,
+FOTO = {"workspace": {"name": "Equipe"}, "updated_at": AGORA, "discovery_error": None,
         "accounts": [AGY_SEM, AGY_LIDA, CLAUDE, CODEX]}
 
 
 class Janelas(unittest.TestCase):
-    def test_claude_tem_o_grupo_do_plano_e_o_da_semanal_do_opus(self):
+    def test_claude_tem_o_grupo_do_plano_e_o_da_semanal_do_fable(self):
         j = contas.janelas_da_conta(CLAUDE, MAPA)
-        self.assertEqual(list(j), ["Claude Max 5x", "Claude Max 5x · Opus"])
+        self.assertEqual(list(j), ["Claude Max 5x", "Claude Max 5x · Fable"])
         self.assertEqual(j["Claude Max 5x"]["5h"]["used_percent"], 17)
-        self.assertEqual(j["Claude Max 5x · Opus"]["semana"]["used_percent"], 38)
-        self.assertIsNone(j["Claude Max 5x · Opus"]["5h"])
-        self.assertTrue(j["Claude Max 5x · Opus"]["so_semana"])
+        self.assertEqual(j["Claude Max 5x · Fable"]["semana"]["used_percent"], 38)
+        self.assertIsNone(j["Claude Max 5x · Fable"]["5h"])
+        self.assertTrue(j["Claude Max 5x · Fable"]["so_semana"])
 
     def test_antigravity_tem_gemini_e_claude_gpt_pela_base_do_grupo(self):
         j = contas.janelas_da_conta(AGY_LIDA, MAPA)
@@ -88,7 +91,7 @@ class Janelas(unittest.TestCase):
 class Leituras(unittest.TestCase):
     def test_leituras_por_grupo_no_formato_da_sonda(self):
         leituras = contas.leituras_para_cotas(FOTO, MAPA, AGORA)
-        self.assertEqual(set(leituras), {"Claude Max 5x", "Claude Max 5x · Opus", "Codex Plus",
+        self.assertEqual(set(leituras), {"Claude Max 5x", "Claude Max 5x · Fable", "Codex Plus",
                                          "f@example.com · Gemini", "f@example.com · Claude/GPT"})
         claude = leituras["Claude Max 5x"]
         self.assertEqual((claude["sessao_5h_pct"], claude["semanal_pct"], claude["origem"], claude["terminal"]),
@@ -97,8 +100,8 @@ class Leituras(unittest.TestCase):
         self.assertEqual(claude["renova_sessao"], "17h20")                 # hoje: só a hora
         self.assertEqual(claude["renova_semanal"], "13/10 às 16h30")      # outro dia: com a data
         self.assertEqual(claude["renova_sessao_epoch"], AGORA + 50 * 60)
-        opus = leituras["Claude Max 5x · Opus"]
-        self.assertEqual((opus["sessao_5h_pct"], opus["semanal_pct"], opus["renova_sessao"]), (None, 38, None))
+        fable = leituras["Claude Max 5x · Fable"]
+        self.assertEqual((fable["sessao_5h_pct"], fable["semanal_pct"], fable["renova_sessao"]), (None, 38, None))
         self.assertEqual(leituras["f@example.com · Gemini"]["semanal_pct"], 38)     # arredonda
         self.assertEqual(leituras["f@example.com · Claude/GPT"]["semanal_pct"], 98)
 
@@ -126,7 +129,7 @@ class Leituras(unittest.TestCase):
                          ("cli", "Claude Code", "cli", 17, 53))
         self.assertEqual(g["renova_sessao"], "17h20")
         self.assertEqual(g["renova_semanal_epoch"], AGORA + 5 * 86400)
-        self.assertEqual(grupos["Claude Max 5x · Opus"]["semanal_pct"], 38)
+        self.assertEqual(grupos["Claude Max 5x · Fable"]["semanal_pct"], 38)
         self.assertIsNone(grupos["k@example.com · Gemini"]["fonte"])     # a CLI não tem essa conta
 
 
@@ -149,12 +152,12 @@ class Cards(unittest.TestCase):
         self.assertEqual(cards[0]["agentes"], ["Agente 01", "Agente 02", "Agente 03"])
         self.assertEqual((cards[0]["ferramenta"], cards[0]["ferramenta_nome"], cards[0]["email"], cards[0]["plano"]),
                          ("claude", "Claude Code", "c@example.com", "max"))
-        self.assertEqual((cards[0]["modelo"], cards[0]["esforco"]), ("claude-opus-5-5", "high"))
+        self.assertEqual((cards[0]["modelo"], cards[0]["esforco"]), ("claude-fable-5-1", "high"))
 
-    def test_barras_do_claude_incluem_a_semanal_do_opus(self):
+    def test_barras_do_claude_incluem_a_semanal_do_fable(self):
         card = contas.cartoes(FOTO, MAPA, self.grupos(), AGORA)[0]
         self.assertEqual([(b["rotulo"], b["tipo"], b["usado_pct"], b["origem"]) for b in card["barras"]],
-                         [("5h", "5h", 17, "cli"), ("Semana", "semana", 53, "cli"), ("Semana · Opus", "semana", 38, "cli")])
+                         [("5h", "5h", 17, "cli"), ("Semana", "semana", 53, "cli"), ("Semana · Fable", "semana", 38, "cli")])
         self.assertEqual(card["barras"][0]["renova_epoch"], AGORA + 50 * 60)
         self.assertEqual(card["barras"][0]["janela_min"], 300)
         self.assertEqual(card["barras"][2]["janela_min"], 10080)
@@ -179,14 +182,74 @@ class Cards(unittest.TestCase):
         self.assertEqual((cinco["usado_pct"], cinco["origem"], cinco["fonte"]), (7, "tela", "Agente 04"))
         self.assertEqual(cinco["renova_epoch"], AGORA + 4 * 3600)
 
+    def test_cada_barra_diz_a_aba_do_card_em_grupo_rotulo(self):
+        cards = contas.cartoes(FOTO, MAPA, self.grupos(), AGORA)
+        rotulos = {c["ferramenta"]: [b["grupo_rotulo"] for b in c["barras"]] for c in cards}
+        self.assertEqual(rotulos["agy"], ["Gemini", "Gemini", "Claude/GPT", "Claude/GPT"])
+        self.assertEqual(rotulos["claude"], ["", "", "Fable"])
+
+    def test_periodo_que_nao_comecou_nao_herda_a_hora_de_renovar_antiga(self):
+        import copy
+        foto = copy.deepcopy(FOTO)
+        codex = next(c for c in foto["accounts"] if c["harness"] == "codex")
+        codex["pools"][0]["five_hour"] = {"used_percent": 0.0, "resets_at": None, "sem_periodo": True}
+        grupos = self.grupos()
+        for g in grupos.values():
+            g.update(renova_sessao_epoch=AGORA - 3600, sessao_5h_pct=None)
+        cinco = next(c for c in contas.cartoes(foto, MAPA, grupos, AGORA) if c["ferramenta"] == "codex")["barras"][0]
+        self.assertEqual((cinco["usado_pct"], cinco["renova_epoch"], cinco["provisorio"]), (0, None, True))
+
+    def test_uso_de_outra_fonte_nao_se_mistura_com_o_periodo_nao_iniciado(self):
+        import copy
+        foto = copy.deepcopy(FOTO)
+        codex = next(c for c in foto["accounts"] if c["harness"] == "codex")
+        valida = AGORA + 3600
+        for janela_da_cli in ({"used_percent": 0.0, "resets_at": None, "sem_periodo": True},
+                              janela(0, 5 * 3600 - 60, 300)):       # os dois jeitos de "não começou"
+            codex["pools"][0]["five_hour"] = janela_da_cli
+            for origem, lido_em in (("tela", AGORA), ("cli", AGORA - 7200)):   # outra fonte, ou outra consulta
+                grupos = self.grupos()
+                for g in grupos.values():
+                    g.update(origem=origem, fonte="x", lido_em_epoch=lido_em, sessao_5h_pct=0, renova_sessao_epoch=valida)
+                cinco = next(c for c in contas.cartoes(foto, MAPA, grupos, AGORA) if c["ferramenta"] == "codex")["barras"][0]
+                self.assertFalse(cinco["provisorio"], (origem, janela_da_cli))
+                if janela_da_cli["resets_at"] is None:
+                    self.assertEqual(cinco["renova_epoch"], contas.arredondar_minuto(valida), "o reset válido fica")
+
+    def test_mesma_consulta_que_o_grupo_guardou_vale_como_nao_iniciado(self):
+        import copy
+        foto = copy.deepcopy(FOTO)
+        codex = next(c for c in foto["accounts"] if c["harness"] == "codex")
+        codex["pools"][0]["five_hour"] = {"used_percent": 0.0, "resets_at": None, "sem_periodo": True}
+        grupos = self.grupos()
+        for g in grupos.values():
+            g.update(origem="cli", fonte="Codex", lido_em_epoch=int(codex["observed_at"]), sessao_5h_pct=0,
+                     renova_sessao_epoch=AGORA - 3600)
+        cinco = next(c for c in contas.cartoes(foto, MAPA, grupos, AGORA) if c["ferramenta"] == "codex")["barras"][0]
+        self.assertEqual((cinco["renova_epoch"], cinco["provisorio"]), (None, True))
+
     def test_bloco_da_pagina(self):
         bloco = contas.para_a_pagina(FOTO, MAPA, self.grupos(), AGORA)
-        self.assertEqual((bloco["consultadas"], bloco["erro"], len(bloco["lista"])), (True, None, 4))
+        self.assertEqual((bloco["consultadas"], bloco["erro"], bloco["canvas"], len(bloco["lista"])), (True, None, "Equipe", 4))
         self.assertEqual(bloco["intervalos_s"]["claude"], 300)
         desligado = contas.para_a_pagina(None, MAPA, {}, AGORA, consultadas=False)
         self.assertEqual((desligado["consultadas"], desligado["lista"]), (False, []))
         falha = contas.para_a_pagina(dict(FOTO, discovery_error="discovery_failed"), MAPA, self.grupos(), AGORA)
-        self.assertIn("terminais do tmux", falha["erro"])
+        self.assertIn("terminais do canvas", falha["erro"])
+
+
+class JanelaProvisoria(unittest.TestCase):
+    def test_criterio(self):
+        self.assertTrue(contas.janela_provisoria(0, 1000 + 18000, 1000, 300))
+        self.assertTrue(contas.janela_provisoria(0, 1000 + 18000 + 60, 1000, 300), "a folga é de 60 s")
+        self.assertFalse(contas.janela_provisoria(0, 1000 + 18000 + 61, 1000, 300))
+        self.assertFalse(contas.janela_provisoria(0, 1000 + 9000, 1000, 300), "o período já corre")
+        self.assertFalse(contas.janela_provisoria(1, 1000 + 18000, 1000, 300), "com uso, não")
+        self.assertFalse(contas.janela_provisoria(None, 1000 + 18000, 1000, 300))
+        self.assertFalse(contas.janela_provisoria(0, None, 1000, 300))
+        self.assertFalse(contas.janela_provisoria(0, 1000 + 18000, None, 300))
+        self.assertFalse(contas.janela_provisoria(False, 1000 + 18000, 1000, 300), "False não é zero")
+        self.assertTrue(contas.janela_provisoria(0.0, 1000 + 604800, 1000, 10080), "a semanal também")
 
 
 class Renovacao(unittest.TestCase):
@@ -196,64 +259,19 @@ class Renovacao(unittest.TestCase):
         self.assertIsNone(contas.renova_pt(None, AGORA))
         self.assertIsNone(contas.renova_pt("x", AGORA))
 
+    def test_renova_arredonda_ao_minuto_mais_proximo(self):
+        # 1794365999.675475 = terça 10/11 23:59:59.675 BRT (1 s antes da meia-noite de quarta)
+        self.assertEqual(contas.renova_pt(1794365999.675475, AGORA), "11/11 às 00h00")
+        # Janela de 5h com minuto quebrado/cheio (ex.: 14h54) não muda o minuto
+        epoch_14h54 = int(datetime(2026, 10, 8, 14, 54, 0).timestamp())
+        self.assertEqual(contas.renova_pt(epoch_14h54, AGORA), "14h54")
+        self.assertEqual(contas.renova_pt(epoch_14h54 - 0.4, AGORA), "14h54")
+
     def test_pct(self):
         self.assertEqual(contas.pct({"used_percent": 38.447}), 38)
         self.assertEqual(contas.pct({"used_percent": 101}), 100)
         self.assertIsNone(contas.pct(None))
         self.assertIsNone(contas.pct({"used_percent": "x"}))
-
-
-class Descoberta(unittest.TestCase):
-    def test_terminais_vem_do_mapa_e_casam_pelo_painel_do_tmux(self):
-        class TmuxFalso:
-            def painel(self, nome):
-                return {"Agente 06": "%7", "Agente 04": "%2"}.get(nome)
-        processos = [
-            {"pid": 10, "harness": "antigravity", "env": {"TMUX_PANE": "%7", "HOME": "/casas/k"}, "email": "k@example.com"},
-            {"pid": 11, "harness": "codex", "env": {"TMUX_PANE": "%2", "CODEX_HOME": "/casas/c/.codex"}},
-            {"pid": 12, "harness": "codex", "env": {"TMUX_PANE": "%99", "CODEX_HOME": "/casas/outra/.codex"}},
-        ]
-        d = contas.DescobertaDoTmux(MAPA, TmuxFalso(), process_reader=lambda: processos)
-        lista = d()
-        self.assertEqual(sorted((a.harness, a.terminals, a.email) for a in lista),
-                         [("antigravity", ["Agente 06"], "k@example.com"), ("codex", ["Agente 04"], None)])
-
-    def test_sem_tmux_nenhuma_conta(self):
-        class SemTmux:
-            def painel(self, nome):
-                return None
-        self.assertEqual(contas.DescobertaDoTmux(MAPA, SemTmux(), process_reader=lambda: [])(), [])
-
-
-class MesmaCasa(unittest.TestCase):
-    """Agy reaberto sem novo login não tem o log de autenticação aberto: sai sem e-mail, e a mesma casa
-    (HOME) virava dois cards. O terminal sem e-mail entra no irmão da casa que provou o e-mail."""
-
-    def test_terminal_sem_email_entra_no_card_da_mesma_casa(self):
-        A = contas.discovery.Account
-        lista = [A("antigravity", "/h/agyhome-newsole", ["Agente 09"], "n@example.com"),
-                 A("antigravity", "/h/agyhome-newsole", ["Agente 13"]),
-                 A("antigravity", "/h/agyhome-k", ["Agente 06"], "k@example.com")]
-        saida = contas.juntar_terminais_da_mesma_casa(lista)
-        self.assertEqual([(a.account_dir, a.email, a.terminals) for a in saida],
-                         [("/h/agyhome-newsole", "n@example.com", ["Agente 09", "Agente 13"]),
-                          ("/h/agyhome-k", "k@example.com", ["Agente 06"])])
-
-    def test_casa_sem_irmao_com_email_continua_separada(self):
-        A = contas.discovery.Account
-        lista = [A("antigravity", "/h/a", ["Agente 07"]), A("antigravity", "/h/b", ["Agente 06"], "k@example.com")]
-        self.assertEqual(len(contas.juntar_terminais_da_mesma_casa(lista)), 2)
-
-    def test_casa_com_dois_emails_nao_adivinha(self):
-        A = contas.discovery.Account
-        lista = [A("antigravity", "/h/a", ["Agente 07"], "a@example.com"), A("antigravity", "/h/a", ["Agente 06"], "b@example.com"),
-                 A("antigravity", "/h/a", ["Agente 13"])]
-        self.assertEqual(len(contas.juntar_terminais_da_mesma_casa(lista)), 3)
-
-    def test_outras_ferramentas_nao_sao_tocadas(self):
-        A = contas.discovery.Account
-        lista = [A("claude", "/h/c", ["Agente 02"], "c@example.com"), A("claude", "/h/c", ["Agente 03"])]
-        self.assertEqual(len(contas.juntar_terminais_da_mesma_casa(lista)), 2)
 
 
 class Fantasmas(unittest.TestCase):

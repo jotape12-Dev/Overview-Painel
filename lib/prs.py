@@ -5,18 +5,19 @@ Um `gh pr list --json ...statusCheckRollup` por repositório traz os PRs e os ch
 é o mesmo dado do `gh pr checks`, numa chamada só.
 
 De quem é o PR, nesta ordem:
-  1. quem o Agente 01 marcou com `painel-missao "<Agente>" --pr <n>`;
-  2. o Agente cujo worktree está na branch do PR, ou parado no commit da ponta do PR;
+  1. quem foi marcado com `painel-missao "<Agente>" --pr <n>`;
+  2. o agente cujo worktree está na branch do PR, ou parado no commit da ponta do PR;
   3. ninguém: o PR aparece em "sem dono".
 """
 import json
 import os
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 from leitor import mascarar
 
-CAMPOS = "number,title,headRefName,headRefOid,url,isDraft,statusCheckRollup"
+CAMPOS = "number,title,headRefName,headRefOid,url,isDraft,updatedAt,statusCheckRollup"
 PASSOU = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 ESPERA_GH = 30
 ESPERA_GIT = 5
@@ -62,8 +63,37 @@ def pr_do_gh(bruto, repo):
         "branch": bruto.get("headRefName"),
         "sha": bruto.get("headRefOid"),
         "rascunho": bool(bruto.get("isDraft")),
+        "atualizado_em": bruto.get("updatedAt"),
         "ci": resumir_ci(bruto.get("statusCheckRollup")),
     }
+
+
+RASCUNHO_VALIDADE_S = 7 * 24 * 3600     # rascunho sem mexida há mais que isso não aparece na lista
+
+
+def _epoch(texto):
+    try:
+        return datetime.fromisoformat(str(texto).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def relevantes(itens, agora_epoch, referenciados=()):
+    """Só os PRs abertos que importam hoje: devolve (lista, quantos rascunhos antigos ficaram de fora).
+
+    Fica: PR pronto para revisão; rascunho mexido nos últimos 7 dias; e qualquer PR que a fila ou o quadro
+    cita (`referenciados`: {(repo, número)}), para a tela não esconder o que alguém acompanha. Sem data
+    legível, o PR fica. A fila continua conferindo a CI contra a lista completa.
+    """
+    fica, fora = [], 0
+    for pr in itens:
+        quando = _epoch(pr.get("atualizado_em"))
+        velho = quando is not None and agora_epoch - quando > RASCUNHO_VALIDADE_S
+        if pr.get("rascunho") and velho and (pr.get("repo"), pr.get("numero")) not in referenciados:
+            fora += 1
+        else:
+            fica.append(pr)
+    return fica, fora
 
 
 def ler_prs(repos):

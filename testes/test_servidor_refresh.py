@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 """Testes do servidor HTTP do coletor (gatilho /refresh)."""
+import os
+os.environ["PAINEL_SO_EXEMPLO"] = "1"   # o teste usa o exemplo, não o agents.json de quem roda
+
 import importlib.util
 import os
 import socket
@@ -14,7 +17,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import comum  # noqa: E402
 
 from importlib.machinery import SourceFileLoader
-coletor = SourceFileLoader("coletor", str(comum.RAIZ / "coletor")).load_module()
+def _carregar(nome, caminho):
+    """Carrega um script sem extensão como módulo (load_module saiu do Python 3.15)."""
+    from importlib.util import module_from_spec, spec_from_loader
+    spec = spec_from_loader(nome, SourceFileLoader(nome, caminho))
+    modulo = module_from_spec(spec)
+    sys.modules[nome] = modulo
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+coletor = _carregar("coletor", str(comum.RAIZ / "coletor"))
 
 
 class TestServidorRefresh(unittest.TestCase):

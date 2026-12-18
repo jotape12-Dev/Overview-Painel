@@ -20,7 +20,7 @@ A consulta à CLI (lib/contas.py, a cada 5 minutos no Claude Code e no Codex, 20
 é mais uma fonte, e a melhor: pergunta o número atual à própria ferramenta, com a hora de renovar,
 sem token e sem tocar em terminal nenhum. A sonda de cota (lib/sonda.py), que digita /usage num
 terminal parado, ficou como reserva (desligada por padrão). As duas entram na mesma regra, a
-leitura mais recente vale, e são as únicas fontes das semanais por modelo (a do Opus), que
+leitura mais recente vale, e são as únicas fontes das semanais por modelo (a do Fable), que
 nenhuma status line mostra.
 """
 import json
@@ -31,6 +31,7 @@ from comum import gravar_atomico
 
 CAMPOS = ("sessao_5h_pct", "semanal_pct")
 PAUSA_MAXIMA = 120      # s. Mudança vista depois de uma pausa maior do coletor não diz quando foi
+TELA_PRESA = 900        # s. Tela do Antigravity "trabalhando" sem mudar há mais que isso não prova cota nova
 
 
 def estado_vazio():
@@ -77,7 +78,7 @@ def _hora_na_tela(texto, agora):
     return int(min(momento.timestamp(), agora))
 
 
-def _observar(registro, grupo, lido, agora):
+def _observar(registro, grupo, lido, agora, ferramenta=None):
     """Atualiza o registro de um terminal com a leitura desta passada."""
     if registro.get("grupo") != grupo:      # mudou de grupo: a cota guardada era de outra conta
         registro.update(grupo=grupo, cota={}, fresco_em=None, evidencia=None)
@@ -88,7 +89,12 @@ def _observar(registro, grupo, lido, agora):
     registro["leitura"], registro["visto_em"] = atual, int(agora)
 
     evidencia = None
-    if lido["estado"] == "trabalhando":
+    # No Antigravity "trabalhando" não basta: uma sessão presa nesse estado mostra por horas a status line
+    # antiga (26/11/2026: 79% de antes do reset passou na frente do 0% da CLI). Tela parada há muito não vale.
+    if anterior != atual:
+        registro["mudou_em"] = int(agora)
+    presa = ferramenta == "agy" and agora - registro.setdefault("mudou_em", int(agora)) > TELA_PRESA
+    if lido["estado"] == "trabalhando" and not presa:
         evidencia = "trabalhando"
     elif anterior is not None and anterior != atual and visto_em and agora - visto_em <= PAUSA_MAXIMA:
         evidencia = "mudou"
@@ -130,7 +136,12 @@ def juntar_leituras(estado, novas):
             continue
         velha = guardadas.get(grupo)
         if not (isinstance(velha, dict) and velha.get("lido_em")) or nova["lido_em"] >= velha["lido_em"]:
-            guardadas[grupo] = dict(nova)
+            leitura = dict(nova)
+            if isinstance(velha, dict):
+                for campo in RENOVACOES:
+                    if leitura.get(campo) in (None, ""):
+                        leitura[campo] = velha.get(campo)
+            guardadas[grupo] = leitura
 
 
 def atualizar(estado, mapa, leituras, agora):
@@ -155,7 +166,7 @@ def atualizar(estado, mapa, leituras, agora):
         lido = leituras[nome]
         grupo = grupo_de(v, lido)
         grupo_do[nome] = grupo
-        _observar(terminais.setdefault(nome, {}), grupo, lido, agora)
+        _observar(terminais.setdefault(nome, {}), grupo, lido, agora, v.get("ferramenta"))
         grupos.setdefault(grupo, _grupo_novo())["membros"].append(nome)
         na_tela.add(grupo)
         if v.get("semanal_do_modelo"):      # a semanal própria do modelo: só a sonda lê

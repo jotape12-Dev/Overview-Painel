@@ -1,10 +1,10 @@
 #!/bin/bash
-# Mantém o coletor do Overview-Painel no ar.
+# Comando do terminal "Painel": mantém o coletor do painel dos agentes no ar.
 #
 # O coletor lê as telas a cada 20 segundos e os PRs a cada 3 minutos, e grava publico/dados.json
 # e publico/dados.js. Se ele cair, este script sobe de novo. Nenhuma IA participa.
 #
-# Não há servidor: a página abre por file:// e lê o
+# Não há servidor: a página abre por file:// (testado no portal do Maestri em 01/10/2026) e lê o
 # dados.js que fica ao lado dela. Nada escuta em porta nenhuma.
 #
 # Uso:
@@ -13,8 +13,7 @@
 #   painel.sh --telas <pasta> idem, lendo telas salvas em arquivo (teste)
 # As opções vão direto para o coletor: veja `coletor --help`.
 #
-# Rode numa máquina onde o tmux enxergue as sessões dos agentes (o coletor lê cada painel com
-# `tmux capture-pane`, só leitura).
+# Rode num terminal conectado aos agentes do painel: o `maestri check` só lê quem está conectado a este terminal.
 
 set -u
 
@@ -43,19 +42,48 @@ encerrar() {
 }
 trap encerrar INT TERM HUP
 
-command -v tmux >/dev/null 2>&1 || echo "painel.sh: aviso: o tmux não está no PATH; todos vão aparecer como \"sem leitura\". Para só ver a demonstração: ./coletor --telas telas-de-exemplo --uma-vez" >&2
+# Descobre o socket do Maestri. O nome muda a cada vez que o Maestri reinicia (maestri-<hash>).
+achar_socket() {
+  if [ -n "${MAESTRI_SOCKET:-}" ] && [ -S "$MAESTRI_SOCKET" ]; then return 0; fi
+  unset MAESTRI_SOCKET
+  for s in "${TMPDIR:-/tmp}"/maestri-*/maestri.sock /tmp/maestri-*/maestri.sock; do
+    if [ -S "$s" ]; then
+      export MAESTRI_SOCKET="$s"
+      return 0
+    fi
+  done
+  return 1
+}
+achar_socket
 
-echo "Overview-Painel no ar."
+if ! command -v maestri >/dev/null 2>&1 && [ -n "${MAESTRI_CLI:-}" ] && [ -x "$MAESTRI_CLI" ]; then
+  export PATH="$(dirname "$MAESTRI_CLI"):$PATH"
+fi
+
+command -v maestri >/dev/null 2>&1 || echo "painel.sh: aviso: maestri não está no PATH; todos vão aparecer como \"sem leitura\"." >&2
+
+echo "Painel no ar."
 echo "  página:  file://$DIR/publico/index.html"
 echo "  quadro:  $DIR/painel-missao e $DIR/painel-pendencia"
 echo
 
 while true; do
+  achar_socket || echo "$(date '+%H:%M:%S')  Maestri sem socket; o coletor sobe e vai mostrar \"sem leitura\" até ele voltar." >&2
+  socket_do_filho="${MAESTRI_SOCKET:-}"
   "$PY" "$DIR/coletor" "$@" &
   filho=$!
+  # Vigia: se o Maestri reiniciou e o socket usado pelo coletor sumiu, derruba o coletor para subir com o socket novo.
+  while kill -0 "$filho" 2>/dev/null; do
+    sleep 10
+    if [ -n "$socket_do_filho" ] && [ ! -S "$socket_do_filho" ]; then
+      echo "$(date '+%H:%M:%S')  o socket do Maestri sumiu; reiniciando o coletor." >&2
+      kill "$filho" 2>/dev/null
+    fi
+  done
   wait "$filho"
   codigo=$?
   filho=""
+  unset MAESTRI_SOCKET
   echo "$(date '+%H:%M:%S')  o coletor caiu (saída $codigo). Subindo de novo em $ESPERA s." >&2
   sleep "$ESPERA"
 done

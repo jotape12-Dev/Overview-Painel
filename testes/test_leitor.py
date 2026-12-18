@@ -9,6 +9,9 @@ Code nem de Antigravity trabalhando. As do comando digitado e dos menus (`codex-
 `codex-status-digitado-*`, `codex-menu-de-*`, `claude-so-a-barra`, `claude-usage-digitado`) são
 reais, do Codex 0.160.0 e do Claude Code 2.1.287, tiradas em 02/10/2026 de um terminal isolado.
 """
+import os
+os.environ["PAINEL_SO_EXEMPLO"] = "1"   # o teste usa o exemplo, não o agents.json de quem roda
+
 import sys
 import unittest
 from pathlib import Path
@@ -51,7 +54,7 @@ class ClaudeCode(unittest.TestCase):
 
     def test_tracos_antes_da_primeira_resposta_sao_sem_dado_e_nao_zero(self):
         r = ler(REAIS, "agente-03", "claude")
-        self.assertEqual((r["leitura"], r["estado"], r["modelo"]), ("ok", "ocioso", "Opus 5.5"))
+        self.assertEqual((r["leitura"], r["estado"], r["modelo"]), ("ok", "ocioso", "Fable 5.1"))
         self.assertIsNone(r["contexto_pct"])
         self.assertIsNone(r["sessao_5h_pct"])
         self.assertIsNone(r["semanal_pct"])
@@ -92,14 +95,14 @@ class ClaudeCode(unittest.TestCase):
         self.assertTrue(r["motivo"])
 
     def test_status_line_de_outro_agente_no_meio_da_tela_nao_vale(self):
-        tela = "⏺ Bash(tmux capture-pane -p -t \"Agente 06\")\n  ⎿  Gemini 3.8 Flash (High) · ctx [███████░░░] 71% · idle · 5h 32% · sem 7% · (main)\n" \
+        tela = "⏺ Bash(maestri check \"Agente 06\")\n  ⎿  Gemini 3.8 Flash (High) · ctx [███████░░░] 71% · idle · 5h 32% · sem 7% · (main)\n" \
                + "\n".join("  linha %d" % i for i in range(12)) + "\n\n  Do you want to proceed?\n  ❯ 1. Yes\n    2. No\n"
         r = leitor.ler_tela(tela, "claude")
         self.assertEqual(r["leitura"], "sem_leitura")
         self.assertIsNone(r["contexto_pct"])
 
     def test_tela_vazia_e_lixo_nao_derrubam(self):
-        for tela in ("", "   \n\n", "\x00\x01\x02 ��", "can't find pane: X"):
+        for tela in ("", "   \n\n", "\x00\x01\x02 ��", "maestri: No connection to 'X'"):
             r = leitor.ler_tela(tela, "claude")
             self.assertEqual(r["leitura"], "sem_leitura", repr(tela))
 
@@ -158,7 +161,7 @@ class Codex(unittest.TestCase):
         self.assertIsNone(r["sessao_5h_pct"])
 
     def test_comando_ja_terminado_nao_e_trabalho(self):
-        # Já foi um erro real de leitura: "└ python3 - <<'PY'…" na tela com o Codex em Ready.
+        # Foi o erro do vigia em 01/10: "└ python3 - <<'PY'…" na tela com o Codex em Ready.
         r = leitor.ler_tela(tela_codex("GPT-6.1-Sol high · Context 42% used · 5h 83% left · weekly 97% left · Ready · ~/x",
                                        "• Ran python3 - <<'PY' …\n  └ (no output)\n"), "codex")
         self.assertEqual(r["estado"], "ocioso")
@@ -239,7 +242,7 @@ class PromptEComando(unittest.TestCase):
 
     def test_claude_com_o_comando_digitado_e_com_so_a_barra(self):
         self.assertEqual(self.ver(SINTETICAS, "claude-usage-digitado", "claude"), ("/usage", "/usage"))
-        self.assertEqual(self.ver(SINTETICAS, "claude-so-a-barra", "claude"), ("/", "/deploy"))
+        self.assertEqual(self.ver(SINTETICAS, "claude-so-a-barra", "claude"), ("/", "/maestri"))
 
     def test_menu_aberto_ou_painel_na_tela_nao_tem_prompt(self):
         for nome in ("codex-menu-de-modelo", "codex-menu-de-raciocinio"):
@@ -276,7 +279,7 @@ class Segredos(unittest.TestCase):
 
     def test_nao_estraga_texto_comum(self):
         for texto in ("Bash(git push origin feat/ios-conformidade-binario-96)",
-                      "~/projetos/agente-04/meu-app/iOS/Sources/Apresentacao",
+                      "~/projetos/.workers/agente-04/app-frontend/iOS/Sources/Apresentacao",
                       "id=00000000-0000-0000-0000-000000000000", "Thought for 7s, 219 tokens",
                       "o token em arquivo 600", "Agente 03, Agente 11, Agente 12 e Agente 13"):
             self.assertEqual(leitor.mascarar(texto), texto)
@@ -299,7 +302,7 @@ class SegundoPlano(unittest.TestCase):
     AGY = (
         "  Iniciada a suíte no simulador. Aguardando conclusão.\n"
         ">\n"
-        "  ● [18:38:33] ~/ferramentas/fila.sh \"Agente 06\" -- xcodebuild test -project iOS/App.xcodeproj -s... running\n"
+        "  ● [18:38:33] ~/vigia/vez.sh \"Agente 06\" -- xcodebuild test -project iOS/App.xcodeproj -s... running\n"
         "Gemini 3.8 Flash (High) · ctx [█░░░░░░░░░] 10% · idle · 5h 30% · sem 66% · (main)\n"
     )
     AGY_PARADO = (
@@ -335,3 +338,42 @@ class SegundoPlano(unittest.TestCase):
             "  GPT-6.1-Sol high · Context 35% used · 5h 68% left · weekly 75% left · Waiting · ~/x\n"
         )
         self.assertEqual(leitor.ler_tela(tela, "codex")["estado"], "trabalhando")
+
+
+class StatusDoTimeFrila(unittest.TestCase):
+    """A status line própria do time (Claude Code e agy) é traduzida para a canônica."""
+
+    def test_claude_com_context_usage_weekly(self):
+        tela = ("⏺ pronto.\n\n✻ Brewed for 4s · done 5:20 PM\n"
+                "──────────────────────────────\n❯ \n──────────────────────────────\n"
+                "  [Sonnet 5.5] │ 1c21a40f git:(main*)\n  Context █░░░░░ 15%\n"
+                "  Usage █░░░░░ 16% (resets in 40m) | Weekly ░░░░░░ 2% (resets in 6d 6h)\n")
+        r = leitor.ler_tela(tela, "claude")
+        self.assertEqual((r["leitura"], r["modelo"], r["contexto_pct"], r["sessao_5h_pct"], r["semanal_pct"]),
+                         ("ok", "Sonnet 5.5", 15, 16, 2))
+
+    def test_agy_converte_restante_em_usado(self):
+        tela = ("● Ran (ls)\n\n──────────────────────────────\n>\n──────────────────────────────\n"
+                "? for shortcuts\n"
+                "[Gemini 3.8 Flash (Medium)] Uso restante (5h): ██████░░░░ 58% (reseta em 1h57m) │ Semanal: ██████░░ 76% │ Claude 5h: 100%\n"
+                "Contexto: █████████░ 86% livre (14% usado de 1.0M)\n")
+        r = leitor.ler_tela(tela, "agy")
+        self.assertEqual((r["leitura"], r["contexto_pct"], r["sessao_5h_pct"], r["semanal_pct"], r["estado"]),
+                         ("ok", 14, 42, 24, "ocioso"))
+        self.assertEqual(r["grupo_cota"], "Gemini")
+
+    def test_agy_so_com_rodape(self):
+        tela = "● Ran (ls)\n\n──────────────────────────────\n>\n──────────────────────────────\n? for shortcuts      Gemini 3.8 Flash · high\n"
+        r = leitor.ler_tela(tela, "agy")
+        self.assertEqual((r["leitura"], r["sessao_5h_pct"], r["modelo"]), ("ok", None, "Gemini 3.8 Flash (High)"))
+
+    def test_agy_rodape_ocupado_esc_to_cancel(self):
+        tela = "● Ran (ls)\n\n──────────────────────────────\n>\n──────────────────────────────\nesc to cancel      Gemini 3.8 Flash · high\n"
+        r = leitor.ler_tela(tela, "agy")
+        self.assertEqual((r["leitura"], r["estado"], r["modelo"]), ("ok", "trabalhando", "Gemini 3.8 Flash (High)"))
+
+    def test_agy_rodape_com_tarefa_em_segundo_plano(self):
+        # O agy acrescenta "· 1 task(s) · /tasks" depois do esforço quando há tarefa em segundo plano.
+        tela = "● Ran (ls)\n\n──────────────────────────────\n>\n──────────────────────────────\n? for shortcuts      Gemini 3.8 Flash · high · 1 task(s) · /tasks\n"
+        r = leitor.ler_tela(tela, "agy")
+        self.assertEqual((r["leitura"], r["modelo"]), ("ok", "Gemini 3.8 Flash (High)"))

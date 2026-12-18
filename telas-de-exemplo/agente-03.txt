@@ -1,6 +1,6 @@
 
  ▐▛███▛█   Claude Code v2.1.287
-▝▜██████▀  Opus 5.5 with high effort · Claude Max
+▝▜██████▀  Fable 5.1 with high effort · Claude Max
  Texto genérico de exemplo.
 
 Texto genérico de exemplo.
@@ -64,5 +64,5 @@ Texto genérico de exemplo.
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯                                                                                                                                         ─
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Opus 5.5 · ctx [░░░░░░░░░░] --% · 5h --% · sem --% · (main)                                                                            ─
+  Fable 5.1 · ctx [░░░░░░░░░░] --% · 5h --% · sem --% · (main)                                                                            ─
   ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents

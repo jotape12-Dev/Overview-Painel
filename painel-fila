@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Edita a fila de produção técnica do painel (fila.json). O CPO cuida da ordem; o CTO, das etapas.
+
+Uso:
+  painel-fila criar "<título>" [--pr <n>] [--etapa "Nome=Quem"]... [--pos <n>]
+        título em linguagem de produto; "Nome" sozinho deixa a etapa sem executor
+  painel-fila avancar <id>                  marca como feita a etapa em andamento e começa a próxima
+  painel-fila marcar <id> <etapa> <fazendo|esperando|feita|na-fila> [--esperando <quem>]
+                     [--quem <agente|JP>] [--nota "<texto>"]
+  painel-fila etapa <id> "Nome=Quem" [--pos <n>]        acrescenta uma etapa
+  painel-fila tirar-etapa <id> <etapa>
+  painel-fila editar <id> [--titulo "<texto>"] [--pr <n>]          --pr "" tira o PR
+  painel-fila mover <id> <posição>          muda a prioridade (1 é o topo)
+  painel-fila concluir <id> [--forcar]      tira da fila; --forcar se ainda há etapa por fazer
+  painel-fila listar
+
+<id> é o número da tarefa e <etapa> o número da etapa, como aparecem em `listar`.
+--pr aceita "1419" (repositório PAINEL_REPO_PADRAO) ou "frila-backend#713".
+Entrada inválida não grava nada. PAINEL_FILA muda o arquivo.
+"""
+import argparse
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+
+import comum    # noqa: E402
+import fila as modulo_fila    # noqa: E402
+
+COMANDOS = {"criar": 1, "avancar": 1, "marcar": 3, "etapa": 2, "tirar-etapa": 2, "editar": 1,
+            "mover": 2, "concluir": 1, "listar": 0}
+OPCOES = {"criar": ("pr", "etapa", "pos"), "marcar": ("esperando", "quem", "nota"), "etapa": ("pos",),
+          "editar": ("titulo", "pr"), "concluir": ("forcar",)}
+SINAL = {"feita": "✔", "fazendo": "▶", "esperando": "‖", "na_fila": "○"}
+
+
+class Analisador(argparse.ArgumentParser):
+    def error(self, message):
+        raise comum.ErroDeEntrada("argumentos inválidos (%s). Veja painel-fila --help." % message)
+
+
+def numero(texto, o_que):
+    if not re.match(r"^\d{1,6}$", str(texto).strip()) or int(texto) < 1:
+        raise comum.ErroDeEntrada('%s: "%s" não é um número válido.' % (o_que, texto))
+    return int(texto)
+
+
+def interpretar_pr(texto, mapa):
+    texto = texto.strip()
+    if not texto:
+        return None
+    repos = {comum.slug(r["nome"]): r["nome"] for r in mapa["repos"]}
+    m = re.match(r"^(?:([A-Za-z][\w.\-]*)\s*)?#?(\d{1,6})$", texto)
+    if not m:
+        raise comum.ErroDeEntrada('--pr: não entendi "%s". Use "1419" ou "repo#1419".' % texto)
+    nome = m.group(1) or os.environ.get("PAINEL_REPO_PADRAO") or _padrao(repos)
+    if comum.slug(nome) not in repos:
+        raise comum.ErroDeEntrada('--pr: repositório desconhecido "%s". Os do painel são: %s.' % (
+            nome, ", ".join(repos.values())))
+    return {"repo": repos[comum.slug(nome)], "numero": int(m.group(2))}
+
+
+def _padrao(repos):
+    """O repositório do app (nome terminado em "frontend"); sem ele, o primeiro do mapa."""
+    return next((n for n in repos.values() if n.endswith("frontend")), next(iter(repos.values())))
+
+
+def interpretar_quem(texto, mapa):
+    """Nome como está no painel. Quem não está lá (agente temporário) é aceito, com aviso."""
+    quem = comum.limpar_texto(texto, comum.MAX_QUEM, "responsável")
+    if comum.slug(quem) == "jp":
+        return "JP"
+    for v in mapa["agentes"]:
+        if comum.slug(v["nome"]) == comum.slug(quem):
+            return v["nome"]
+    print('painel-fila: aviso: "%s" não é um agente do painel; confira o nome.' % quem, file=sys.stderr)
+    return quem
+
+
+def interpretar_etapa(texto, mapa):
+    nome, _, quem = texto.partition("=")
+    etapa = {"nome": comum.limpar_texto(nome, modulo_fila.MAX_ETAPA, "etapa"), "estado": "na_fila"}
+    if quem.strip():
+        etapa["quem"] = interpretar_quem(quem, mapa)
+    return etapa
+
+
+def achar(fila, ident):
+    for t in fila["tarefas"]:
+        if t["id"] == ident:
+            return t
+    raise comum.ErroDeEntrada("não existe a tarefa %d na fila (veja painel-fila listar)." % ident)
+
+
+def achar_etapa(tarefa, n):
+    if n > len(tarefa["etapas"]):
+        raise comum.ErroDeEntrada("a tarefa %d não tem a etapa %d (tem %d)." % (tarefa["id"], n, len(tarefa["etapas"])))
+    return tarefa["etapas"][n - 1]
+
+
+def mudar(etapa, estado):
+    etapa["estado"] = estado
+    if estado != "esperando":
+        etapa.pop("esperando", None)
+    if estado == "feita":
+        etapa.pop("nota", None)
+
+
+def descrever(tarefa):
+    pr = " (%s#%d)" % (tarefa["pr"]["repo"], tarefa["pr"]["numero"]) if tarefa.get("pr") else ""
+    linhas = ["[%d] %s%s" % (tarefa["id"], tarefa["titulo"], pr)]
+    for n, e in enumerate(tarefa["etapas"], 1):
+        resto = [e.get("quem") or "sem executor"]
+        if e.get("esperando"):
+            resto.append("esperando " + e["esperando"])
+        if e.get("nota"):
+            resto.append(e["nota"])
+        linhas.append("    %d %s %s · %s" % (n, SINAL[e["estado"]], e["nome"], " · ".join(resto)))
+    return "\n".join(linhas)
+
+
+def listar(fila):
+    if not fila["tarefas"]:
+        print("A fila está vazia.")
+        return
+    for titulo, quer in (("AGORA", True), ("DEPOIS", False)):
+        grupo = [(n, t) for n, t in enumerate(fila["tarefas"], 1) if modulo_fila.iniciada(t) == quer]
+        if grupo:
+            print(titulo)
+            for n, t in grupo:
+                print("posição %d  %s" % (n, descrever(t)))
+
+
+def main():
+    analisador = Analisador(add_help=False)
+    analisador.add_argument("-h", "--help", "--ajuda", action="store_true")
+    analisador.add_argument("comando", nargs="?")
+    analisador.add_argument("resto", nargs="*")
+    analisador.add_argument("--etapa", action="append")
+    analisador.add_argument("--forcar", action="store_true", default=None)
+    for opcao in ("pr", "pos", "titulo", "esperando", "quem", "nota"):
+        analisador.add_argument("--" + opcao)
+    args = analisador.parse_intermixed_args()
+    if args.help or not args.comando:
+        print(__doc__.strip())
+        return 0 if args.help else 2
+
+    comando, resto = args.comando, args.resto
+    if comando not in COMANDOS:
+        raise comum.ErroDeEntrada('comando desconhecido "%s". Veja painel-fila --help.' % comando)
+    if len(resto) != COMANDOS[comando]:
+        raise comum.ErroDeEntrada("%s: número errado de argumentos. Veja painel-fila --help." % comando)
+    for opcao in ("etapa", "forcar", "pr", "pos", "titulo", "esperando", "quem", "nota"):
+        if getattr(args, opcao) is not None and opcao not in OPCOES.get(comando, ()):
+            raise comum.ErroDeEntrada("--%s não vale com %s." % (opcao, comando))
+
+    if comando == "listar":
+        try:
+            listar(modulo_fila.carregar())
+        except (OSError, ValueError) as erro:
+            raise comum.ErroDeEntrada("%s está ilegível (%s)." % (modulo_fila.arquivo_da_fila(), erro))
+        return 0
+
+    # Valida o que não depende do arquivo antes de abri-lo.
+    mapa = comum.carregar_mapa()
+    pos = numero(args.pos, "--pos") if args.pos is not None else None
+
+    if comando == "criar":
+        titulo = comum.limpar_texto(resto[0], modulo_fila.MAX_TITULO, "título")
+        etapas = [interpretar_etapa(e, mapa) for e in args.etapa or []]
+        if len(etapas) > modulo_fila.MAX_ETAPAS:
+            raise comum.ErroDeEntrada("no máximo %d etapas por tarefa." % modulo_fila.MAX_ETAPAS)
+        pr = interpretar_pr(args.pr, mapa) if args.pr is not None else None
+
+        def aplicar(fila):
+            if len(fila["tarefas"]) >= modulo_fila.MAX_TAREFAS:
+                raise comum.ErroDeEntrada("a fila já tem %d tarefas." % modulo_fila.MAX_TAREFAS)
+            if any(t["titulo"] == titulo for t in fila["tarefas"]):
+                raise comum.ErroDeEntrada("já existe uma tarefa com esse título.")
+            ident = max([fila["proximo_id"]] + [t["id"] + 1 for t in fila["tarefas"]])
+            tarefa = {"id": ident, "titulo": titulo, "etapas": etapas}
+            if pr:
+                tarefa["pr"] = pr
+            fila["proximo_id"] = ident + 1
+            fila["tarefas"].insert(pos - 1 if pos else len(fila["tarefas"]), tarefa)
+            return tarefa
+    else:
+        ident = numero(resto[0], "tarefa")
+        if comando == "avancar":
+            def aplicar(fila):
+                t = achar(fila, ident)
+                atuais = [i for i, e in enumerate(t["etapas"]) if e["estado"] in ("fazendo", "esperando")]
+                if len(atuais) > 1:
+                    raise comum.ErroDeEntrada("há mais de uma etapa em andamento; use marcar para dizer qual.")
+                if atuais:
+                    mudar(t["etapas"][atuais[0]], "feita")
+                proxima = next((e for e in t["etapas"] if e["estado"] == "na_fila"), None)
+                if proxima:
+                    mudar(proxima, "fazendo")
+                elif not atuais:
+                    raise comum.ErroDeEntrada("não há etapa a avançar; use concluir.")
+                return t
+        elif comando == "marcar":
+            n = numero(resto[1], "etapa")
+            estado = resto[2].replace("-", "_")
+            if estado not in modulo_fila.ESTADOS:
+                raise comum.ErroDeEntrada('estado "%s": use fazendo, esperando, feita ou na-fila.' % resto[2])
+            if (estado == "esperando") != (args.esperando is not None):
+                raise comum.ErroDeEntrada("--esperando <quem> é obrigatório com esperando, e só vale com ele.")
+            espera = comum.limpar_texto(args.esperando, comum.MAX_QUEM, "--esperando") if args.esperando is not None else None
+            quem = interpretar_quem(args.quem, mapa) if args.quem is not None else None
+            nota = None
+            if args.nota is not None and args.nota.strip():
+                nota = comum.limpar_texto(args.nota, modulo_fila.MAX_NOTA, "--nota")
+
+            def aplicar(fila):
+                t = achar(fila, ident)
+                e = achar_etapa(t, n)
+                mudar(e, estado)
+                if espera:
+                    e["esperando"] = espera
+                if quem:
+                    e["quem"] = quem
+                if args.nota is not None:
+                    e.pop("nota", None)
+                    if nota:
+                        e["nota"] = nota
+                return t
+        elif comando == "etapa":
+            nova = interpretar_etapa(resto[1], mapa)
+
+            def aplicar(fila):
+                t = achar(fila, ident)
+                if len(t["etapas"]) >= modulo_fila.MAX_ETAPAS:
+                    raise comum.ErroDeEntrada("no máximo %d etapas por tarefa." % modulo_fila.MAX_ETAPAS)
+                t["etapas"].insert(pos - 1 if pos else len(t["etapas"]), nova)
+                return t
+        elif comando == "tirar-etapa":
+            n = numero(resto[1], "etapa")
+
+            def aplicar(fila):
+                t = achar(fila, ident)
+                achar_etapa(t, n)
+                del t["etapas"][n - 1]
+                return t
+        elif comando == "editar":
+            if args.titulo is None and args.pr is None:
+                raise comum.ErroDeEntrada("editar: passe --titulo ou --pr.")
+            titulo = comum.limpar_texto(args.titulo, modulo_fila.MAX_TITULO, "--titulo") if args.titulo is not None else None
+            pr = interpretar_pr(args.pr, mapa) if args.pr is not None else None
+
+            def aplicar(fila):
+                t = achar(fila, ident)
+                if titulo:
+                    t["titulo"] = titulo
+                if args.pr is not None:
+                    t.pop("pr", None)
+                    if pr:
+                        t["pr"] = pr
+                return t
+        elif comando == "mover":
+            destino = numero(resto[1], "posição")
+
+            def aplicar(fila):
+                t = achar(fila, ident)
+                if destino > len(fila["tarefas"]):
+                    raise comum.ErroDeEntrada("a fila tem %d tarefas." % len(fila["tarefas"]))
+                fila["tarefas"].remove(t)
+                fila["tarefas"].insert(destino - 1, t)
+                return t
+        else:   # concluir
+            def aplicar(fila):
+                t = achar(fila, ident)
+                if not args.forcar and any(e["estado"] != "feita" for e in t["etapas"]):
+                    raise comum.ErroDeEntrada("a tarefa %d ainda tem etapa por fazer; use --forcar para concluir assim." % ident)
+                fila["tarefas"].remove(t)
+                t["concluida_em"] = comum.iso(comum.agora())
+                fila["concluidas"] = ([t] + fila["concluidas"])[:modulo_fila.MAX_CONCLUIDAS]
+                return t
+
+    tarefa = modulo_fila.editar(aplicar)
+    print(("Concluída: " if comando == "concluir" else "") + descrever(tarefa))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except comum.ErroDeEntrada as erro:
+        print("painel-fila: %s" % erro, file=sys.stderr)
+        sys.exit(2)

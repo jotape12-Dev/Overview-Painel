@@ -6,6 +6,9 @@ Rodar:  python3 -m unittest discover -s testes -v      (na pasta do painel)
 Nada aqui toca o quadro.json nem o publico/ de verdade: tudo vai para uma pasta temporária.
 Nenhum teste usa rede: o coletor roda com --sem-gh.
 """
+import os
+os.environ["PAINEL_SO_EXEMPLO"] = "1"   # o teste usa o exemplo, não o agents.json de quem roda
+
 import json
 import os
 import subprocess
@@ -26,7 +29,7 @@ import prs      # noqa: E402
 # nome: (estado, modelo, contexto usado, 5 h usado, semanal usado)
 TABELA = {
     "Agente 02": ("ocioso", "Opus 5.5", 31, 2, 55),
-    "Agente 03": ("ocioso", "Opus 5.5", None, None, None),
+    "Agente 03": ("ocioso", "Fable 5.1", None, None, None),
     "Agente 04": ("trabalhando", "GPT-6.1-Sol", 42, 17, 3),
     "Agente 05": ("ocioso", "GPT-6-Astra", 0, 17, 3),
     "Agente 06": ("ocioso", "Gemini 3.8 Flash (High)", 21, 32, 7),
@@ -80,19 +83,35 @@ class Coletor(ComPastaTemporaria):
 
     def test_sem_arquivo_de_tela_vira_sem_leitura_sem_numero(self):
         dados, _ = self.coletar("--telas", str(RAIZ / "telas-de-exemplo"))
-        a01 = dados["agentes"][0]
-        self.assertEqual((a01["nome"], a01["leitura"], a01["estado"]), ("Agente 01", "sem_leitura", "sem_leitura"))
-        self.assertIn("agente-01.txt", a01["motivo"])
+        fury = dados["agentes"][0]
+        self.assertEqual((fury["nome"], fury["leitura"], fury["estado"]), ("Agente 01", "sem_leitura", "sem_leitura"))
+        self.assertIn("agente-01.txt", fury["motivo"])
         for campo in ("contexto_pct", "sessao_5h_pct", "semanal_pct", "atividade"):
-            self.assertIsNone(a01[campo], campo)
-        self.assertEqual(a01["modelo"], "Opus 5.5")    # o modelo do mapa continua aparecendo
-        self.assertFalse(a01["modelo_lido_da_tela"])
+            self.assertIsNone(fury[campo], campo)
+        self.assertEqual(fury["modelo"], "Opus 5.5")    # o modelo do mapa continua aparecendo
+        self.assertFalse(fury["modelo_lido_da_tela"])
 
     def test_pasta_de_telas_vazia_nao_derruba(self):
         vazia = self.pasta / "vazia"
         vazia.mkdir()
         dados, _ = self.coletar("--telas", str(vazia))
         self.assertTrue(all(v["leitura"] == "sem_leitura" for v in dados["agentes"]))
+
+    def test_missao_do_quadro_velha_sai_da_pagina_e_o_registro_fica(self):
+        agora = datetime.now().astimezone()
+        def entrada(texto, ha_horas):
+            return {"missao": texto, "situacao": "trabalhando",
+                    "editado_em": (agora - timedelta(hours=ha_horas)).isoformat(timespec="seconds")}
+        quadro = {"versao": 1, "editado_em": None, "pendencias": [],
+                  "missoes": {"Agente 02": entrada("Missão fresca", 1), "Agente 03": entrada("Missão velha", 30),
+                              "Agente 04": {"missao": "Sem data legível", "situacao": "parado", "editado_em": "ontem"}}}
+        self.quadro.write_text(json.dumps(quadro), encoding="utf-8")
+        dados, _ = self.coletar("--telas", str(RAIZ / "telas-de-exemplo"))
+        por_nome = {v["nome"]: v for v in dados["agentes"]}
+        self.assertEqual(por_nome["Agente 02"]["missao"]["texto"], "Missão fresca")
+        self.assertIsNone(por_nome["Agente 03"]["missao"])
+        self.assertEqual(por_nome["Agente 04"]["missao"]["texto"], "Sem data legível")   # sem data legível: vale como estava
+        self.assertEqual(self.ler_quadro()["missoes"]["Agente 03"]["missao"], "Missão velha")   # o registro não é apagado
 
     def test_dados_js_tem_o_mesmo_conteudo_e_nao_sobra_temporario(self):
         dados, saida = self.coletar("--telas", str(RAIZ / "telas-de-exemplo"))
@@ -109,10 +128,10 @@ class Coletor(ComPastaTemporaria):
         self.rodar("painel-missao", "AGENTE 11", "--situacao", "trabalhando", "--frente", "#243 textos")
         self.rodar("painel-pendencia", "--adicionar", "Aprovar o orçamento da Agente 03")
         dados, _ = self.coletar("--telas", str(RAIZ / "telas-de-exemplo"))
-        a12 = next(v for v in dados["agentes"] if v["nome"] == "Agente 12")
-        self.assertEqual(a12["missao"]["texto"], "Revisão do catálogo — ação já!")
-        self.assertEqual((a12["missao"]["situacao"], a12["missao"]["esperando"]), ("esperando", "Ana"))
-        self.assertEqual(a12["missao"]["previsao"], "23h50")
+        viuva = next(v for v in dados["agentes"] if v["nome"] == "Agente 12")
+        self.assertEqual(viuva["missao"]["texto"], "Revisão do catálogo — ação já!")
+        self.assertEqual((viuva["missao"]["situacao"], viuva["missao"]["esperando"]), ("esperando", "Ana"))
+        self.assertEqual(viuva["missao"]["previsao"], "23h50")
         self.assertEqual([p["texto"] for p in dados["quadro"]["pendencias"]], ["Aprovar o orçamento da Agente 03"])
         frente = dados["frentes"][0]
         self.assertEqual(frente["nome"], "#243 textos")
@@ -176,9 +195,9 @@ class Comandos(ComPastaTemporaria):
             self.assertEqual(self.quadro.read_text(encoding="utf-8"), antes, args)
 
     def test_pr_marcado_a_mao(self):
-        self.rodar("painel-missao", "Agente 05", "--pr", "41, meu-site#2, #45, meu-app 41")
+        self.rodar("painel-missao", "Agente 05", "--pr", "41, app-web#2, #45, app-frontend 41")
         self.assertEqual(self.ler_quadro()["missoes"]["Agente 05"]["prs"], [
-            {"repo": "meu-app", "numero": 41}, {"repo": "meu-site", "numero": 2}, {"repo": "meu-app", "numero": 45}])
+            {"repo": "app-frontend", "numero": 41}, {"repo": "app-web", "numero": 2}, {"repo": "app-frontend", "numero": 45}])
 
     def test_pendencias(self):
         self.assertEqual(self.rodar("painel-pendencia", "--listar")[1].strip(), "Nenhuma pendência para o dono do painel.")
@@ -207,26 +226,26 @@ class Comandos(ComPastaTemporaria):
                          sorted("item %d" % i for i in range(12)))
 
 
-ARQUIVO_DE_PASSOS = """destrava: O deploy para a homologação pela CI (build 0.4, 20/10).
+ARQUIVO_DE_PASSOS = """destrava: O envio ao TestFlight pela CI (build 0.4, 20/10).
 tempo: 15 min
 
 1. Abra a App Store Connect em Usuários e acessos > Integrações > Chaves de API da equipe.
 2. Crie uma chave com o papel Admin e baixe o arquivo `.p8` (só dá para baixar uma vez).
-3. No GitHub, em meu-app > Settings > Secrets > Actions, crie `APP_STORE_CONNECT_API_KEY_ID`.
-fonte: meu-app/iOS/Docs/CI.md
-fonte: https://github.com/acme/meu-app/pull/94
+3. No GitHub, em app-frontend > Settings > Secrets > Actions, crie `APP_STORE_CONNECT_API_KEY_ID`.
+fonte: app-frontend/iOS/Docs/CI.md
+fonte: https://github.com/acme/app-frontend/pull/94
 """
 
 
 class FormatoDePassos(unittest.TestCase):
     def test_arquivo_valido(self):
         lido = comum.ler_passos(ARQUIVO_DE_PASSOS)
-        self.assertEqual(lido["destrava"], "O deploy para a homologação pela CI (build 0.4, 20/10).")
+        self.assertEqual(lido["destrava"], "O envio ao TestFlight pela CI (build 0.4, 20/10).")
         self.assertEqual(lido["tempo"], "15 min")
         self.assertEqual(len(lido["passos"]), 3)
         self.assertTrue(lido["passos"][0].startswith("Abra a App Store Connect"))
         self.assertIn("`.p8`", lido["passos"][1])
-        self.assertEqual(lido["fontes"], ["meu-app/iOS/Docs/CI.md", "https://github.com/acme/meu-app/pull/94"])
+        self.assertEqual(lido["fontes"], ["app-frontend/iOS/Docs/CI.md", "https://github.com/acme/app-frontend/pull/94"])
 
     def test_so_passos_tambem_vale_e_os_prefixos_nao_dependem_de_maiuscula(self):
         lido = comum.ler_passos("  1.   Um passo   com espaços.\nTEMPO: 2 min\nFonte: a/b.md\n")
@@ -272,7 +291,7 @@ class Passos(ComPastaTemporaria):
         p = self.ler_quadro()["pendencias"][1]
         self.assertEqual(p["texto"], "Criar a chave da App Store Connect")
         self.assertEqual(len(p["passos"]), 3)
-        self.assertEqual((p["destrava"], p["tempo"]), ("O deploy para a homologação pela CI (build 0.4, 20/10).", "15 min"))
+        self.assertEqual((p["destrava"], p["tempo"]), ("O envio ao TestFlight pela CI (build 0.4, 20/10).", "15 min"))
         self.assertEqual(len(p["fontes"]), 2)
         self.assertRegex(p["id"], r"^[0-9a-f]{8}$")
         linhas = self.rodar("painel-pendencia", "--listar")[1].splitlines()
@@ -353,7 +372,7 @@ class Passos(ComPastaTemporaria):
         self.assertRegex(nova["id"], r"^[0-9a-f]{8}$")
         self.assertEqual(len(nova["passos"]), 3)
         self.assertIn("`APP_STORE_CONNECT_API_KEY_ID`", nova["passos"][2])
-        self.assertEqual((nova["destrava"], nova["tempo"]), ("O deploy para a homologação pela CI (build 0.4, 20/10).", "15 min"))
+        self.assertEqual((nova["destrava"], nova["tempo"]), ("O envio ao TestFlight pela CI (build 0.4, 20/10).", "15 min"))
         self.assertEqual(len(nova["fontes"]), 2)
         self.assertEqual(antiga, {"id": None, "texto": "Antiga", "criada_em": "2026-10-01T21:48:49-03:00", "tipo": "acao",
                                   "recomendacao": None, "passos": [], "destrava": None, "tempo": None, "fontes": []})
@@ -392,6 +411,17 @@ class Nomes(unittest.TestCase):
 
 
 class Prs(unittest.TestCase):
+    def test_relevantes_tira_so_rascunho_antigo_e_protege_o_que_alguem_cita(self):
+        agora = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp()
+        def pr(numero, rascunho, dias, repo="app-frontend"):
+            quando = datetime.fromtimestamp(agora - dias * 86400, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            return {"repo": repo, "numero": numero, "rascunho": rascunho, "atualizado_em": quando}
+        itens = [pr(1, True, 20), pr(2, True, 2), pr(3, False, 40), pr(4, True, 30), pr(5, True, 9),
+                 {"repo": "app-frontend", "numero": 6, "rascunho": True, "atualizado_em": None}]
+        fica, fora = prs.relevantes(itens, agora, {("app-frontend", 4)})
+        self.assertEqual([p["numero"] for p in fica], [2, 3, 4, 6])    # pronto velho fica; citado fica; sem data fica
+        self.assertEqual(fora, 2)                                         # os rascunhos 1 e 5
+
     def test_resumo_da_ci(self):
         def check(status, conclusao=""):
             return {"__typename": "CheckRun", "status": status, "conclusion": conclusao}
@@ -405,13 +435,13 @@ class Prs(unittest.TestCase):
         self.assertEqual(prs.resumir_ci([{"__typename": "StatusContext", "state": "SUCCESS"}])["estado"], "passou")
 
     def test_de_quem_e_o_pr(self):
-        def pr(numero, branch, sha, repo="meu-app"):
+        def pr(numero, branch, sha, repo="app-frontend"):
             return {"repo": repo, "numero": numero, "branch": branch, "sha": sha}
-        lista = [pr(41, "test/marcador", "aaa"), pr(45, "fix/textos", "bbb"), pr(2, "ao/app-11", "ccc", "meu-site")]
+        lista = [pr(41, "test/marcador", "aaa"), pr(45, "fix/textos", "bbb"), pr(2, "ao/app-11", "ccc", "app-web")]
         worktrees = {
-            "Agente 06": {"meu-app": {"branch": "test/marcador", "sha": "aaa"}},
-            "Agente 08": {"meu-app": {"branch": None, "sha": "bbb"}},     # HEAD solto na ponta do PR
-            "Agente 07": {"meu-app": {"branch": "main", "sha": "zzz"}, "meu-site": {"branch": "main", "sha": "yyy"}},
+            "Agente 06": {"app-frontend": {"branch": "test/marcador", "sha": "aaa"}},
+            "Agente 08": {"app-frontend": {"branch": None, "sha": "bbb"}},     # HEAD solto na ponta do PR
+            "Agente 07": {"app-frontend": {"branch": "main", "sha": "zzz"}, "app-web": {"branch": "main", "sha": "yyy"}},
         }
         por_agente, sem_dono = prs.distribuir(lista, worktrees, {})
         self.assertEqual([p["numero"] for p in por_agente["Agente 06"]], [41])
@@ -419,7 +449,7 @@ class Prs(unittest.TestCase):
         self.assertNotIn("Agente 07", por_agente)
         self.assertEqual([p["numero"] for p in sem_dono], [2])
         # A marcação do Agente 01 vale mais do que a branch do worktree.
-        marcados = {"Agente 04": [{"repo": "meu-app", "numero": 41}]}
+        marcados = {"Agente 04": [{"repo": "app-frontend", "numero": 41}]}
         por_agente, _ = prs.distribuir(lista, worktrees, marcados)
         self.assertEqual([p["numero"] for p in por_agente["Agente 04"]], [41])
         self.assertNotIn("Agente 06", por_agente)

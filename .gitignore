@@ -3,8 +3,10 @@ publico/dados.js
 publico/dados.json
 quadro.json
 quadro.json.trava
+fila.json
+fila.json.trava
 estado.json
-agentes.json
+agents.json
 sonda.desligada
 *.pid
 .painel.pid
@@ -15,4 +17,8 @@ ensaio/
 __pycache__/
 *.pyc
 .DS_Store
-cotas/preferences.json
+espelho/
+- varredura-ultima.txt
+.varredura-atual
+.varredura-backend-estado.json
+varredura-ultima.txt

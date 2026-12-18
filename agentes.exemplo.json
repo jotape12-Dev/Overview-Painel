@@ -21,12 +21,12 @@
   ],
   "repos": [
     {
-      "nome": "meu-app",
-      "gh": "acme/meu-app"
+      "nome": "app-frontend",
+      "gh": "acme/app-frontend"
     },
     {
-      "nome": "meu-site",
-      "gh": "acme/meu-site"
+      "nome": "app-web",
+      "gh": "acme/app-web"
     }
   ],
   "agentes": [
@@ -54,12 +54,12 @@
       "nome": "Agente 03",
       "terminal": "Agente 03",
       "ferramenta": "claude",
-      "modelo": "Opus 5.5",
+      "modelo": "Fable 5.1",
       "esforco": "high",
-      "conta": "Claude Max 5x · Opus",
+      "conta": "Claude Max 5x · Fable",
       "grupo_cota": "Claude Max 5x",
-      "semanal_do_modelo": "Opus",
-      "nota_cota": "O Agente 03 gasta a semanal própria do Opus, mas só roda enquanto o plano geral tem limite (sessão de 5 h e semanal de todos os modelos).",
+      "semanal_do_modelo": "Fable",
+      "nota_cota": "O Agente 03 gasta a semanal própria do Fable, mas só roda enquanto o plano geral tem limite (sessão de 5 h e semanal de todos os modelos).",
       "pasta": "~/projetos/agente-03"
     },
     {

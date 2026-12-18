@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 """Testes do script refresh-completo (reconciliação do quadro.json)."""
+import os
+os.environ["PAINEL_SO_EXEMPLO"] = "1"   # o teste usa o exemplo, não o agents.json de quem roda
+
 from datetime import datetime, timedelta
 import importlib.util
 import json
@@ -13,15 +16,25 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import comum  # noqa: E402
 
 from importlib.machinery import SourceFileLoader
-refresh_completo = SourceFileLoader("refresh_completo", str(comum.RAIZ / "refresh-completo")).load_module()
+def _carregar(nome, caminho):
+    """Carrega um script sem extensão como módulo (load_module saiu do Python 3.15)."""
+    from importlib.util import module_from_spec, spec_from_loader
+    spec = spec_from_loader(nome, SourceFileLoader(nome, caminho))
+    modulo = module_from_spec(spec)
+    sys.modules[nome] = modulo
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+refresh_completo = _carregar("refresh_completo", str(comum.RAIZ / "refresh-completo"))
 
 
 class TestReconciliacao(unittest.TestCase):
     def setUp(self):
         self.mapa = {
             "repos": [
-                {"nome": "meu-app", "gh": "acme/meu-app"},
-                {"nome": "meu-site", "gh": "acme/meu-site"}
+                {"nome": "app-frontend", "gh": "acme/app-frontend"},
+                {"nome": "app-web", "gh": "acme/app-web"}
             ],
             "agentes": [
                 {"nome": "Agente 06"},
@@ -192,9 +205,9 @@ class TestReconciliacao(unittest.TestCase):
                     "missao": "Em curso",
                     "situacao": "trabalhando",
                     "prs": [
-                        {"repo": "meu-app", "numero": 70},  # MERGED
-                        {"repo": "meu-app", "numero": 80},  # OPEN
-                        {"repo": "meu-site", "numero": 12}          # CLOSED
+                        {"repo": "app-frontend", "numero": 70},  # MERGED
+                        {"repo": "app-frontend", "numero": 80},  # OPEN
+                        {"repo": "app-web", "numero": 12}          # CLOSED
                     ],
                     "editado_em": self.agora.isoformat()
                 }
@@ -223,7 +236,7 @@ class TestReconciliacao(unittest.TestCase):
             mudancas = refresh_completo.reconciliar_dados(quadro, self.mapa, self.agora, simular=False)
 
         self.assertEqual(len(mudancas), 1)
-        self.assertEqual(quadro["missoes"]["Agente 06"]["prs"], [{"repo": "meu-app", "numero": 80}])
+        self.assertEqual(quadro["missoes"]["Agente 06"]["prs"], [{"repo": "app-frontend", "numero": 80}])
 
     def test_simular_nao_altera_o_quadro(self):
         quadro = {

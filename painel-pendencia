@@ -10,9 +10,11 @@ O quadro tem duas partes, nesta ordem (regra do dono do painel, 02/10/2026):
 Uso:
   painel-pendencia --pergunta "<texto>" --recomendacao "<texto>"
                                             põe no fim das perguntas (até 280 caracteres cada);
-                                            a recomendação é a resposta que o Agente 01 daria e
+                                            a recomendação é a resposta sugerida pelo coordenador e
                                             aparece discreta embaixo da pergunta (obrigatória)
   painel-pendencia --adicionar "<texto>"    põe no fim das ações (até 280 caracteres); --acao é o mesmo
+  painel-pendencia --adicionar "<texto>" --recomendacao "<parecer>"
+                                            mostra o parecer abaixo da ação, como nas perguntas
   painel-pendencia --adicionar "<texto>" --arquivo <caminho>
                                             cria a ação já com o passo a passo do arquivo
   painel-pendencia --passos <n> --arquivo <caminho>
@@ -28,7 +30,7 @@ O arquivo de passos é texto simples, uma coisa por linha; linha em branco é ig
   1. Abra a App Store Connect em Usuários e acessos.
   2. Crie uma chave e baixe o `.p8`.            de 1 a 12 passos, numerados em ordem, até 400
                                                 caracteres cada; `código` entre crases
-  fonte: meu-app/docs/CI.md          (opcional) de onde os passos saíram, até 8
+  fonte: app-frontend/iOS/Docs/CI.md          (opcional) de onde os passos saíram, até 8
 Qualquer outra linha é erro, com o número da linha.
 """
 import argparse
@@ -86,7 +88,7 @@ def listar(pendencias):
         conta = "" if eh_pergunta(p) else " [%s]" % ("%d passo%s" % (len(passos), "" if len(passos) == 1 else "s")
                                                       if passos else "sem passos")
         print("%d. %s%s%s" % (n, marca, p.get("texto", ""), conta))
-        if eh_pergunta(p) and p.get("recomendacao"):
+        if p.get("recomendacao"):
             print("   recomendação: %s" % p["recomendacao"])
 
 
@@ -148,8 +150,8 @@ def main():
         print(__doc__.strip())
         return 0
 
-    if args.recomendacao is not None and args.pergunta is None:
-        raise comum.ErroDeEntrada("--recomendacao só vale com --pergunta.")
+    if args.recomendacao is not None and args.pergunta is None and args.adicionar is None:
+        raise comum.ErroDeEntrada("--recomendacao só vale com --pergunta ou --adicionar.")
     if args.arquivo is not None and args.adicionar is None and args.passos is None:
         raise comum.ErroDeEntrada("--arquivo só vale com --adicionar ou --passos.")
     if args.limpar and args.passos is None:
@@ -169,6 +171,7 @@ def main():
         if tipo == "pergunta":
             if not (args.recomendacao or "").strip():
                 raise comum.ErroDeEntrada("--pergunta pede --recomendacao: a resposta que você daria.")
+        if args.recomendacao is not None:
             recomendacao = comum.limpar_texto(args.recomendacao, comum.MAX_PENDENCIA, "--recomendacao")
         passos = ler_arquivo_de_passos(args.arquivo) if args.arquivo is not None else None
 

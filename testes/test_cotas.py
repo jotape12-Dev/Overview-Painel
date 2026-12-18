@@ -5,9 +5,12 @@ Rodar:  python3 -m unittest discover -s testes -v      (na pasta do painel)
 
 As telas de telas-de-exemplo/sonda/ são reais (Agente 02 e Agente 05, 01/10/2026 às 22h10). As do
 comando digitado e dos menus, em testes/telas/, também: Codex 0.160.0 e Claude Code 2.1.287,
-tiradas em 02/10/2026 de um terminal isolado. A sonda é testada com terminais falsos: nenhum
+tiradas em 02/10/2026 de um terminal isolado. A sonda é testada com um `maestri` falso: nenhum
 teste manda tecla a terminal de verdade.
 """
+import os
+os.environ["PAINEL_SO_EXEMPLO"] = "1"   # o teste usa o exemplo, não o agents.json de quem roda
+
 import json
 import os
 import shutil
@@ -49,7 +52,7 @@ def lido(ferramenta="claude", estado="ocioso", ctx=30, cinco=10, semana=50, resp
 MAPA = {"agentes": [
     {"nome": "Agente 01", "ferramenta": "claude", "grupo_cota": "Claude Max 5x"},
     {"nome": "Agente 02", "ferramenta": "claude", "grupo_cota": "Claude Max 5x"},
-    {"nome": "Agente 03", "ferramenta": "claude", "grupo_cota": "Claude Max 5x", "semanal_do_modelo": "Opus"},
+    {"nome": "Agente 03", "ferramenta": "claude", "grupo_cota": "Claude Max 5x", "semanal_do_modelo": "Fable"},
     {"nome": "Agente 06", "ferramenta": "agy", "grupo_cota": "k@example.com · Gemini"},
     {"nome": "Agente 10", "ferramenta": "agy", "grupo_cota": "k@example.com · Claude/GPT"},
 ]}
@@ -65,11 +68,20 @@ def passada(estado, agora, **leituras):
 
 
 class Agrupamento(unittest.TestCase):
+    def test_agy_preso_em_trabalhando_nao_passa_na_frente_da_cli(self):
+        estado = cotas.estado_vazio()
+        preso = lido("agy", estado="trabalhando", cinco=79, semana=67)
+        passada(estado, T0, agente_06=preso)
+        cli = {"lido_em": T0 + 3600, "origem": "cli", "terminal": "Antigravity", "sessao_5h_pct": 0, "semanal_pct": 0}
+        cotas.juntar_leituras(estado, {"k@example.com · Gemini": cli})
+        grupos = passada(estado, T0 + 3610, agente_06=preso)[2]
+        self.assertEqual(grupos["k@example.com · Gemini"]["sessao_5h_pct"], 0)
+
     def test_o_grupo_mostra_a_leitura_mais_recente(self):
         estado = cotas.estado_vazio()
-        # 20h03: o Agente 02 trabalha e para com 2% e 55%. O Agente 01 está parado, com números mais velhos.
+        # 20h03: o Tony trabalha e para com 2% e 55%. O Fury está parado, com números mais velhos.
         passada(estado, T0, agente_02=lido(estado="trabalhando", cinco=2, semana=55), agente_01=lido(cinco=1, semana=54))
-        # Duas horas depois o Agente 01 trabalha: 15% e 58%. A tela do Agente 02 continua em 2% e 55%.
+        # Duas horas depois o Fury trabalha: 15% e 58%. A tela do Tony continua em 2% e 55%.
         _, _, grupos = passada(estado, T0 + 7200, agente_02=lido(cinco=2, semana=55),
                                agente_01=lido(estado="trabalhando", cinco=15, semana=58))
         g = grupos["Claude Max 5x"]
@@ -77,7 +89,7 @@ class Agrupamento(unittest.TestCase):
         self.assertEqual((g["origem"], g["fonte"], g["lido_em_epoch"], g["evidencia"]),
                          ("tela", "Agente 01", T0 + 7200, "trabalhando"))
         self.assertEqual(g["membros"], ["Agente 01", "Agente 02", "Agente 03"])
-        # O Agente 01 para. Uma hora depois ninguém falou: a leitura continua a dele, com a idade dela.
+        # O Fury para. Uma hora depois ninguém falou: a leitura continua a dele, com a idade dela.
         _, _, grupos = passada(estado, T0 + 10800, agente_02=lido(cinco=2, semana=55), agente_01=lido(cinco=15, semana=58))
         g = grupos["Claude Max 5x"]
         self.assertEqual((g["sessao_5h_pct"], g["fonte"], g["lido_em_epoch"]), (15, "Agente 01", T0 + 7200))
@@ -85,7 +97,7 @@ class Agrupamento(unittest.TestCase):
     def test_depois_da_renovacao_vale_a_mais_nova_e_nao_a_maior(self):
         estado = cotas.estado_vazio()
         passada(estado, T0, agente_02=lido(estado="trabalhando", cinco=92, semana=60))
-        # A janela de 5 horas renovou: o Agente 01 fala com o servidor e a sessão dele está em 3%.
+        # A janela de 5 horas renovou: o Fury fala com o servidor e a sessão dele está em 3%.
         _, _, grupos = passada(estado, T0 + 3600, agente_02=lido(cinco=92, semana=60),
                                agente_01=lido(estado="trabalhando", cinco=3, semana=61))
         g = grupos["Claude Max 5x"]
@@ -94,7 +106,7 @@ class Agrupamento(unittest.TestCase):
     def test_numero_que_muda_na_tela_tambem_e_leitura_nova(self):
         estado = cotas.estado_vazio()
         passada(estado, T0, agente_02=lido(estado="trabalhando", cinco=10), agente_01=lido(cinco=9))
-        # O Agente 01 respondeu entre duas passadas: nunca foi visto trabalhando, mas o número mudou.
+        # O Fury respondeu entre duas passadas: nunca foi visto trabalhando, mas o número mudou.
         _, _, grupos = passada(estado, T0 + 20, agente_02=lido(cinco=10), agente_01=lido(cinco=11))
         g = grupos["Claude Max 5x"]
         self.assertEqual((g["sessao_5h_pct"], g["fonte"], g["evidencia"]), (11, "Agente 01", "mudou"))
@@ -103,7 +115,7 @@ class Agrupamento(unittest.TestCase):
         estado = cotas.estado_vazio()
         passada(estado, T0, agente_02=lido(estado="trabalhando", cinco=10), agente_01=lido(cinco=9))
         passada(estado, T0 + 20, agente_02=lido(cinco=10), agente_01=lido(cinco=9))
-        # O coletor ficou 3 horas parado. A tela do Agente 01 mudou, mas não dá para saber quando.
+        # O coletor ficou 3 horas parado. A tela do Fury mudou, mas não dá para saber quando.
         _, _, grupos = passada(estado, T0 + 10800, agente_02=lido(estado="trabalhando", cinco=40), agente_01=lido(cinco=30))
         self.assertEqual(grupos["Claude Max 5x"]["fonte"], "Agente 02")
 
@@ -134,7 +146,7 @@ class Agrupamento(unittest.TestCase):
     def test_a_cota_sobrevive_ao_clear_e_a_sem_leitura(self):
         estado = cotas.estado_vazio()
         passada(estado, T0, agente_03=lido(estado="trabalhando", cinco=19, semana=59), agente_02=lido(cinco=2, semana=55))
-        # /clear: a tela da Agente 03 volta a "--%". Depois o terminal dela some. A última leitura continua.
+        # /clear: a tela do Agente 03 volta a "--%". Depois o terminal dela some. A última leitura continua.
         _, _, grupos = passada(estado, T0 + 20, agente_03=lido(ctx=None, cinco=None, semana=None), agente_02=lido(cinco=2, semana=55))
         self.assertEqual((grupos["Claude Max 5x"]["sessao_5h_pct"], grupos["Claude Max 5x"]["fonte"]), (19, "Agente 03"))
         # Sessão nova, primeira mensagem, ainda sem resposta: trabalhando com "--%" não é leitura.
@@ -182,11 +194,11 @@ class SondaNoAgrupamento(unittest.TestCase):
         estado["sondas"].update({
             "Claude Max 5x": {"sessao_5h_pct": 19, "semanal_pct": 59, "lido_em": quando, "terminal": "Agente 02",
                               "renova_sessao": "00h19", "renova_semanal": "06/10 às 09h59"},
-            "Claude Max 5x · Opus": {"sessao_5h_pct": None, "semanal_pct": 5, "lido_em": quando, "terminal": "Agente 02",
+            "Claude Max 5x · Fable": {"sessao_5h_pct": None, "semanal_pct": 5, "lido_em": quando, "terminal": "Agente 02",
                                       "renova_sessao": None, "renova_semanal": "06/10 às 09h59"},
         })
 
-    def test_sonda_mais_recente_vale_para_o_grupo_e_a_semanal_do_opus_e_separada(self):
+    def test_sonda_mais_recente_vale_para_o_grupo_e_a_semanal_do_fable_e_separada(self):
         estado = cotas.estado_vazio()
         passada(estado, T0, agente_01=lido(estado="trabalhando", cinco=15, semana=58))
         self.sondado(estado, T0 + 300)
@@ -195,24 +207,24 @@ class SondaNoAgrupamento(unittest.TestCase):
         self.assertEqual((g["origem"], g["fonte"], g["sessao_5h_pct"], g["semanal_pct"], g["lido_em_epoch"]),
                          ("sonda", "Agente 02", 19, 59, T0 + 300))
         self.assertEqual((g["renova_sessao"], g["renova_semanal"]), ("00h19", "06/10 às 09h59"))
-        self.assertEqual(grupo_semanal_do, {"Agente 03": "Claude Max 5x · Opus"})
-        opus = grupos["Claude Max 5x · Opus"]
-        self.assertEqual((opus["origem"], opus["semanal_pct"], opus["sessao_5h_pct"], opus["membros"]),
+        self.assertEqual(grupo_semanal_do, {"Agente 03": "Claude Max 5x · Fable"})
+        fable = grupos["Claude Max 5x · Fable"]
+        self.assertEqual((fable["origem"], fable["semanal_pct"], fable["sessao_5h_pct"], fable["membros"]),
                          ("sonda", 5, None, ["Agente 03"]))
 
-    def test_status_line_mais_nova_do_que_a_sonda_vale_para_o_plano_mas_o_opus_continua_da_sonda(self):
+    def test_status_line_mais_nova_do_que_a_sonda_vale_para_o_plano_mas_o_fable_continua_da_sonda(self):
         estado = cotas.estado_vazio()
         self.sondado(estado, T0)
         _, _, grupos = passada(estado, T0 + 120, agente_01=lido(estado="trabalhando", cinco=21, semana=59))
         g = grupos["Claude Max 5x"]
         self.assertEqual((g["origem"], g["fonte"], g["sessao_5h_pct"], g["lido_em_epoch"]), ("tela", "Agente 01", 21, T0 + 120))
         self.assertEqual(g["renova_sessao"], "00h19")       # a hora de renovar continua a que a sonda leu
-        self.assertEqual((grupos["Claude Max 5x · Opus"]["semanal_pct"], grupos["Claude Max 5x · Opus"]["lido_em_epoch"]), (5, T0))
+        self.assertEqual((grupos["Claude Max 5x · Fable"]["semanal_pct"], grupos["Claude Max 5x · Fable"]["lido_em_epoch"]), (5, T0))
 
-    def test_sem_leitura_da_sonda_o_opus_fica_vazio(self):
+    def test_sem_leitura_da_sonda_o_fable_fica_vazio(self):
         estado = cotas.estado_vazio()
         _, _, grupos = passada(estado, T0, agente_03=lido(estado="trabalhando", cinco=19, semana=59))
-        self.assertIsNone(grupos["Claude Max 5x · Opus"]["fonte"])     # a página cai na semanal geral, com o rótulo "geral"
+        self.assertIsNone(grupos["Claude Max 5x · Fable"]["fonte"])     # a página cai na semanal geral, com o rótulo "geral"
         self.assertEqual(grupos["Claude Max 5x"]["semanal_pct"], 59)
 
 
@@ -221,7 +233,7 @@ class Leitores(unittest.TestCase):
         r = sonda.ler_usage_claude(tela("sonda/claude-usage"))
         self.assertFalse(r["atualizando"])
         self.assertEqual((r["sessao_5h_pct"], r["semanal_pct"]), (19, 59))
-        self.assertEqual(r["modelos"], {"Opus": {"semanal_pct": 5, "renova_semanal": "Oct 6 at 9:59am"}})
+        self.assertEqual(r["modelos"], {"Fable": {"semanal_pct": 5, "renova_semanal": "Oct 6 at 9:59am"}})
         self.assertEqual((r["renova_sessao"], r["renova_semanal"]), ("12:19am", "Oct 6 at 9:59am"))
 
     def test_usage_do_claude_ainda_atualizando_traz_numero_velho(self):
@@ -233,8 +245,8 @@ class Leitores(unittest.TestCase):
         r = sonda.ler_usage_claude(
             "Current session              17% used   Resets 12:20am (America/Sao_Paulo)\n"
             "Current week (all models)    58% used   Resets Oct 6 at 10am (America/Sao_Paulo)\n"
-            "Current week (Opus)          5% used   Resets Oct 6 at 10am (America/Sao_Paulo)\n")
-        self.assertEqual((r["sessao_5h_pct"], r["semanal_pct"], r["modelos"]["Opus"]["semanal_pct"]), (17, 58, 5))
+            "Current week (Fable)          5% used   Resets Oct 6 at 10am (America/Sao_Paulo)\n")
+        self.assertEqual((r["sessao_5h_pct"], r["semanal_pct"], r["modelos"]["Fable"]["semanal_pct"]), (17, 58, 5))
         self.assertEqual((r["renova_sessao"], r["renova_semanal"]), ("12:20am", "Oct 6 at 10am"))
 
     def test_tela_comum_nao_e_painel(self):
@@ -275,7 +287,7 @@ class Leitores(unittest.TestCase):
         self.assertIsNone(leitor.ler_tela(sem_prompt, "claude")["prompt_vazio"])
 
 
-# ---------------------------------------------------------------- a sonda, com terminais falsos
+# ---------------------------------------------------------------- a sonda, com um maestri falso
 
 class Relogio:
     def __init__(self):
@@ -383,7 +395,7 @@ class CodexFalso:
         return self.normal
 
 
-class TerminaisFalso:
+class MaestriFalso:
     def __init__(self, **terminais):
         self.terminais = terminais
         self.enviado = []
@@ -404,18 +416,18 @@ MAPA_SONDA = {
                {"grupo": "Codex Plus", "ferramenta": "codex", "terminais": ["Agente 05"]}],
 }
 TRABALHANDO = (RAIZ / "testes" / "telas" / "claude-trabalhando.txt").read_text(encoding="utf-8")
-# A tela do Agente 02 com um rascunho digitado no prompt (a última linha que começa com a seta).
+# A tela do Tony com um rascunho digitado no prompt (a última linha que começa com a seta).
 _linhas = tela("agente-02").split("\n")
 _i = max(i for i, linha in enumerate(_linhas) if linha.startswith("❯"))
 PROMPT_OCUPADO = "\n".join(_linhas[:_i] + ["❯ rascunho do dono do painel"] + _linhas[_i + 1:])
 
 
-class SondaComTerminaisFalsos(unittest.TestCase):
+class SondaComMaestriFalso(unittest.TestCase):
     def montar(self, **terminais):
         self.relogio = Relogio()
         self.registro = []
-        self.terminais = TerminaisFalso(**terminais)
-        self.sonda = sonda.Sonda(MAPA_SONDA, terminais=self.terminais, registrar=self.registro.append,
+        self.maestri = MaestriFalso(**terminais)
+        self.sonda = sonda.Sonda(MAPA_SONDA, maestri=self.maestri, registrar=self.registro.append,
                                  dormir=self.relogio.dormir, agora=self.relogio.agora)
         return self.sonda
 
@@ -423,21 +435,21 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         s = self.montar(**{"Agente 02": ClaudeFalso(), "Agente 03": ClaudeFalso()})
         resultado = s.sondar(MAPA_SONDA["sondas"][0])
         # O comando vai sem Enter; o Enter só depois de a tela mostrar "/usage" no prompt.
-        self.assertEqual(self.terminais.enviado, [("Agente 02", "/usage"), ("Agente 02", "\\n"), ("Agente 02", "\\e")])
+        self.assertEqual(self.maestri.enviado, [("Agente 02", "/usage"), ("Agente 02", "\\n"), ("Agente 02", "\\e")])
         g = resultado["Claude Max 5x"]
         self.assertEqual((g["sessao_5h_pct"], g["semanal_pct"], g["terminal"]), (19, 59, "Agente 02"))     # e não 2% e 55%
         self.assertEqual((g["renova_sessao"], g["renova_semanal"]), ("00h19", "06/10 às 09h59"))
-        self.assertEqual(resultado["Claude Max 5x · Opus"]["semanal_pct"], 5)
-        self.assertIsNone(resultado["Claude Max 5x · Opus"]["sessao_5h_pct"])
+        self.assertEqual(resultado["Claude Max 5x · Fable"]["semanal_pct"], 5)
+        self.assertIsNone(resultado["Claude Max 5x · Fable"]["sessao_5h_pct"])
         leituras, situacao, bloqueados, em_sonda = s.foto()
         self.assertEqual(situacao["Claude Max 5x"]["situacao"], "ok")
         self.assertEqual((bloqueados, em_sonda), ({}, set()))
-        self.assertFalse(self.terminais.terminais["Agente 02"].painel)       # o painel fechou
+        self.assertFalse(self.maestri.terminais["Agente 02"].painel)       # o painel fechou
 
     def test_nada_e_enviado_a_quem_trabalha_ou_tem_o_prompt_ocupado(self):
         s = self.montar(**{"Agente 02": ClaudeFalso(normal=TRABALHANDO), "Agente 03": ClaudeFalso(normal=PROMPT_OCUPADO)})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][0]))
-        self.assertEqual(self.terminais.enviado, [])
+        self.assertEqual(self.maestri.enviado, [])
         situacao = s.foto()[1]["Claude Max 5x"]
         self.assertEqual(situacao["situacao"], "pulou")
         self.assertIn("Agente 02 trabalhando", situacao["detalhe"])
@@ -447,12 +459,12 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         s = self.montar(**{"Agente 01": ClaudeFalso(), "Agente 02": ClaudeFalso(normal=TRABALHANDO), "Agente 03": ClaudeFalso()})
         resultado = s.sondar(MAPA_SONDA["sondas"][0])
         self.assertEqual(resultado["Claude Max 5x"]["terminal"], "Agente 03")
-        self.assertEqual({nome for nome, _ in self.terminais.enviado}, {"Agente 03"})
+        self.assertEqual({nome for nome, _ in self.maestri.enviado}, {"Agente 03"})
 
     def test_terminal_sem_conexao_e_pulado(self):
-        s = self.montar(**{"Agente 03": ClaudeFalso(normal=TRABALHANDO)})     # o Agente 02 nem existe nos terminais falsos
+        s = self.montar(**{"Agente 03": ClaudeFalso(normal=TRABALHANDO)})     # o Tony nem existe no maestri falso
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][0]))
-        self.assertEqual(self.terminais.enviado, [])
+        self.assertEqual(self.maestri.enviado, [])
         self.assertIn("Agente 02 sem leitura", s.foto()[1]["Claude Max 5x"]["detalhe"])
 
     def test_painel_que_nao_fecha_bloqueia_o_terminal(self):
@@ -461,17 +473,17 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         self.assertEqual(resultado["Claude Max 5x"]["sessao_5h_pct"], 19)   # leu, mas a tela não voltou ao normal
         self.assertIn("Agente 02", s.foto()[2])
         self.assertTrue(any("NÃO voltou ao normal" in linha for linha in self.registro))
-        enviados = list(self.terminais.enviado)
+        enviados = list(self.maestri.enviado)
         self.assertEqual(enviados, [("Agente 02", "/usage"), ("Agente 02", "\\n"), ("Agente 02", "\\e")])    # um Esc só
-        # Na rodada seguinte nada mais vai para o Agente 02, mesmo que ele pareça livre.
-        self.terminais.terminais["Agente 02"].painel = False
+        # Na rodada seguinte nada mais vai para o Tony, mesmo que ele pareça livre.
+        self.maestri.terminais["Agente 02"].painel = False
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][0]))
-        self.assertEqual(self.terminais.enviado, enviados)
+        self.assertEqual(self.maestri.enviado, enviados)
         self.assertIn("Agente 02 bloqueado", s.foto()[1]["Claude Max 5x"]["detalhe"])
         # Quando uma leitura comum do coletor o vê normal, ele volta a ser sondado.
         s.liberar_quem_voltou({"Agente 02": leitor.ler_tela(tela("agente-02"), "claude")})
         self.assertEqual(s.foto()[2], {})
-        self.terminais.terminais["Agente 02"].fecha = True
+        self.maestri.terminais["Agente 02"].fecha = True
         self.assertEqual(s.sondar(MAPA_SONDA["sondas"][0])["Claude Max 5x"]["terminal"], "Agente 02")
 
     def test_prompt_que_nao_ficou_com_o_comando_nao_recebe_enter_nem_esc_e_bloqueia(self):
@@ -481,16 +493,16 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         s = self.montar(**{"Agente 02": terminal, "Agente 03": ClaudeFalso(normal=TRABALHANDO)})
         terminal.tecla = lambda bruto: setattr(terminal, "normal", PROMPT_OCUPADO)
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][0]))
-        self.assertEqual(self.terminais.enviado, [("Agente 02", "/usage")])
+        self.assertEqual(self.maestri.enviado, [("Agente 02", "/usage")])
         self.assertEqual(s.foto()[1]["Claude Max 5x"]["situacao"], "falhou")
         self.assertIn("Agente 02", s.foto()[2])
 
     def test_claude_so_a_barra_no_prompt_nunca_recebe_enter(self):
-        # Só "/" chegou ao prompt: o Enter executaria o primeiro comando da lista (/exemplo).
+        # Só "/" chegou ao prompt: o Enter executaria o primeiro comando da lista (/maestri).
         terminal = ClaudeFalso(chega="/")
         s = self.montar(**{"Agente 02": terminal, "Agente 03": ClaudeFalso(normal=TRABALHANDO)})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][0]))
-        self.assertEqual(self.terminais.enviado, [("Agente 02", "/usage"), ("Agente 02", "\\x7f")])   # apaga só o que digitou
+        self.assertEqual(self.maestri.enviado, [("Agente 02", "/usage"), ("Agente 02", "\\x7f")])   # apaga só o que digitou
         self.assertFalse(terminal.comando_errado)
         self.assertEqual(terminal.digitado, "")
         self.assertEqual(s.foto()[1]["Claude Max 5x"]["situacao"], "falhou")
@@ -500,24 +512,24 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         terminal = ClaudeFalso(abre=False)
         s = self.montar(**{"Agente 02": terminal, "Agente 03": ClaudeFalso(normal=TRABALHANDO)})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][0]))
-        self.assertEqual(self.terminais.enviado, [("Agente 02", "/usage"), ("Agente 02", "\\n"), ("Agente 02", "\\x7f" * 6)])
+        self.assertEqual(self.maestri.enviado, [("Agente 02", "/usage"), ("Agente 02", "\\n"), ("Agente 02", "\\x7f" * 6)])
         self.assertEqual(terminal.digitado, "")
         self.assertEqual(s.foto()[2], {})
 
     def test_painel_que_nunca_sai_do_refreshing_nao_da_numero(self):
         s = self.montar(**{"Agente 02": ClaudeFalso(olhadas_atualizando=10 ** 6), "Agente 03": ClaudeFalso(normal=TRABALHANDO)})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][0]))       # os números velhos não viram leitura
-        self.assertEqual(self.terminais.enviado[-1], ("Agente 02", "\\e"))   # mas o painel é fechado
+        self.assertEqual(self.maestri.enviado[-1], ("Agente 02", "\\e"))   # mas o painel é fechado
         self.assertEqual(s.foto()[0], {})
         self.assertEqual(s.foto()[2], {})
 
     def enters(self, nome="Agente 05"):
-        return [bruto for quem, bruto in self.terminais.enviado if quem == nome and bruto == "\\n"]
+        return [bruto for quem, bruto in self.maestri.enviado if quem == nome and bruto == "\\n"]
 
     def test_codex_digita_confere_e_so_entao_manda_o_enter(self):
         s = self.montar(**{"Agente 05": CodexFalso()})
         resultado = s.sondar(MAPA_SONDA["sondas"][1])
-        self.assertEqual(self.terminais.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "/status"), ("Agente 05", "\\n")])
+        self.assertEqual(self.maestri.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "/status"), ("Agente 05", "\\n")])
         g = resultado["Codex Plus"]
         self.assertEqual((g["sessao_5h_pct"], g["semanal_pct"], g["terminal"]), (45, 7, "Agente 05"))    # o último bloco: 55% e 93% left
         self.assertEqual((g["renova_sessao"], g["renova_semanal"]), ("02/10 às 01h24", "08/10 às 20h24"))
@@ -526,7 +538,7 @@ class SondaComTerminaisFalsos(unittest.TestCase):
     def test_codex_enter_engolido_recebe_outro_so_com_o_comando_ainda_no_prompt(self):
         s = self.montar(**{"Agente 05": CodexFalso(engole=1)})
         resultado = s.sondar(MAPA_SONDA["sondas"][1])
-        self.assertEqual(self.terminais.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "\\n"),
+        self.assertEqual(self.maestri.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "\\n"),
                                                 ("Agente 05", "/status"), ("Agente 05", "\\n")])
         self.assertEqual(resultado["Codex Plus"]["sessao_5h_pct"], 45)
 
@@ -535,7 +547,7 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         s = self.montar(**{"Agente 05": terminal})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
         self.assertEqual(len(self.enters()), 2)     # no máximo dois, cada um com a tela conferida
-        self.assertEqual(self.terminais.enviado[-1], ("Agente 05", "\\x7f" * 7))
+        self.assertEqual(self.maestri.enviado[-1], ("Agente 05", "\\x7f" * 7))
         self.assertEqual(terminal.digitado, "")
         self.assertEqual(s.foto()[2], {})
 
@@ -545,7 +557,7 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         terminal = CodexFalso(chega="/")
         s = self.montar(**{"Agente 05": terminal})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
-        self.assertEqual(self.terminais.enviado, [("Agente 05", "/status"), ("Agente 05", "\\x7f")])    # apaga só o que digitou
+        self.assertEqual(self.maestri.enviado, [("Agente 05", "/status"), ("Agente 05", "\\x7f")])    # apaga só o que digitou
         self.assertEqual((terminal.menu, terminal.trocou_o_modelo, terminal.digitado), (None, False, ""))
         situacao = s.foto()[1]["Codex Plus"]
         self.assertEqual(situacao["situacao"], "falhou")
@@ -556,7 +568,7 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         terminal = CodexFalso(abre_menu="modelo")
         s = self.montar(**{"Agente 05": terminal})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
-        self.assertEqual(self.terminais.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "\\e")])
+        self.assertEqual(self.maestri.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "\\e")])
         self.assertEqual((terminal.menu, terminal.trocou_o_modelo), (None, False))
         self.assertIn("menu", s.foto()[1]["Codex Plus"]["detalhe"])
         self.assertEqual(s.foto()[2], {})
@@ -565,7 +577,7 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         terminal = CodexFalso(abre_menu="raciocinio")
         s = self.montar(**{"Agente 05": terminal})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
-        self.assertEqual(self.terminais.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "\\e"), ("Agente 05", "\\e")])
+        self.assertEqual(self.maestri.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n"), ("Agente 05", "\\e"), ("Agente 05", "\\e")])
         self.assertEqual((terminal.menu, terminal.trocou_o_modelo), (None, False))
         self.assertEqual(s.foto()[2], {})
 
@@ -573,13 +585,13 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         terminal = CodexFalso(abre_menu="raciocinio", esc_fecha=False)
         s = self.montar(**{"Agente 05": terminal})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
-        self.assertEqual(self.terminais.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n")] + [("Agente 05", "\\e")] * 3)
+        self.assertEqual(self.maestri.enviado, [("Agente 05", "/status"), ("Agente 05", "\\n")] + [("Agente 05", "\\e")] * 3)
         self.assertFalse(terminal.trocou_o_modelo)
         self.assertIn("Agente 05", s.foto()[2])
         # Bloqueado: na rodada seguinte nada vai para ele.
-        enviados = list(self.terminais.enviado)
+        enviados = list(self.maestri.enviado)
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
-        self.assertEqual(self.terminais.enviado, enviados)
+        self.assertEqual(self.maestri.enviado, enviados)
 
     def test_codex_menu_aberto_pela_propria_digitacao_tambem_e_fechado(self):
         # Se a tecla digitada chegasse com um Enter junto, o menu abriria antes de qualquer conferência.
@@ -593,7 +605,7 @@ class SondaComTerminaisFalsos(unittest.TestCase):
         terminal.tecla = com_enter_junto
         s = self.montar(**{"Agente 05": terminal})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
-        self.assertEqual(self.terminais.enviado, [("Agente 05", "/status"), ("Agente 05", "\\e")])
+        self.assertEqual(self.maestri.enviado, [("Agente 05", "/status"), ("Agente 05", "\\e")])
         self.assertEqual((terminal.menu, terminal.trocou_o_modelo), (None, False))
         self.assertEqual(s.foto()[2], {})
 
@@ -617,14 +629,14 @@ class SondaComTerminaisFalsos(unittest.TestCase):
     def test_codex_trabalhando_nao_recebe_nada(self):
         s = self.montar(**{"Agente 05": CodexFalso(normal=tela("agente-04"))})
         self.assertIsNone(s.sondar(MAPA_SONDA["sondas"][1]))
-        self.assertEqual(self.terminais.enviado, [])
+        self.assertEqual(self.maestri.enviado, [])
 
     def test_rodar_faz_todas_as_contas_e_guarda_as_leituras(self):
         s = self.montar(**{"Agente 02": ClaudeFalso(), "Agente 03": ClaudeFalso(), "Agente 05": CodexFalso()})
         s.rodar()
         leituras = s.foto()[0]
-        self.assertEqual(sorted(leituras), ["Claude Max 5x", "Claude Max 5x · Opus", "Codex Plus"])
-        self.assertEqual({nome for nome, _ in self.terminais.enviado}, {"Agente 02", "Agente 05"})
+        self.assertEqual(sorted(leituras), ["Claude Max 5x", "Claude Max 5x · Fable", "Codex Plus"])
+        self.assertEqual({nome for nome, _ in self.maestri.enviado}, {"Agente 02", "Agente 05"})
 
 
 class NoColetor(unittest.TestCase):
@@ -633,7 +645,7 @@ class NoColetor(unittest.TestCase):
             pasta = Path(pasta)
             telas = pasta / "telas"
             shutil.copytree(str(REAIS), str(telas), ignore=shutil.ignore_patterns("sonda"))
-            # O Agente 01 trabalhando agora, com 15% e 58%; o Agente 02 parado desde as 20h03, com 2% e 55%.
+            # O Agente 01 trabalhando agora, com 15% e 58%; o Tony parado desde as 20h03, com 2% e 55%.
             (telas / "agente-01.txt").write_text(
                 TRABALHANDO.replace("ctx [██████░░░░] 61% · 5h 12% · sem 56%", "ctx [█████░░░░░] 50% · 5h 15% · sem 58%"),
                 encoding="utf-8")
@@ -650,7 +662,7 @@ class NoColetor(unittest.TestCase):
             self.assertEqual((g["sessao_5h_pct"], g["semanal_pct"], g["fonte"], g["origem"]), (15, 58, "Agente 01", "tela"))
             self.assertEqual((por_nome["Agente 02"]["sessao_5h_pct"], por_nome["Agente 02"]["semanal_pct"]), (2, 55))    # a crua
             self.assertEqual((por_nome["Agente 03"]["grupo_semanal"], por_nome["Agente 03"]["rotulo_semanal"]),
-                             ("Claude Max 5x · Opus", "Opus"))
+                             ("Claude Max 5x · Fable", "Fable"))
             self.assertEqual(dados["cotas"]["Codex Plus"]["fonte"], "Agente 04")
             self.assertEqual(por_nome["Agente 06"]["grupo_cota"], "conta-a@example.com · Gemini")
             self.assertEqual(por_nome["Agente 10"]["grupo_cota"], "conta-a@example.com · Claude/GPT")
@@ -672,3 +684,26 @@ class NoColetor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreservacaoDaReabertura(unittest.TestCase):
+    def test_leitura_sem_data_preserva_ultima_data_e_atualiza_cota(self):
+        anterior = {"lido_em": 100, "semanal_pct": 90,
+                    "renova_semanal": "11/11 às 00h00", "renova_semanal_epoch": 200}
+        estado = {"sondas": {"Claude": anterior}}
+        cotas.juntar_leituras(estado, {"Claude": {"lido_em": 101, "semanal_pct": 95,
+                                                "renova_semanal": None, "renova_semanal_epoch": None}})
+        leitura = estado["sondas"]["Claude"]
+        self.assertEqual(leitura["semanal_pct"], 95)
+        self.assertEqual(leitura["renova_semanal"], anterior["renova_semanal"])
+        self.assertEqual(leitura["renova_semanal_epoch"], 200)
+        cotas.juntar_leituras(estado, {"Claude": {"lido_em": 102, "renova_semanal": "12/11 às 00h00",
+                                                "renova_semanal_epoch": 300}})
+        self.assertEqual(estado["sondas"]["Claude"]["renova_semanal_epoch"], 300)
+
+    def test_campos_ausentes_ou_vazios_nao_apagam_data(self):
+        estado = {"sondas": {"Claude": {"lido_em": 100, "renova_sessao": "01h00",
+                                         "renova_sessao_epoch": 200}}}
+        cotas.juntar_leituras(estado, {"Claude": {"lido_em": 101, "renova_sessao": ""}})
+        self.assertEqual(estado["sondas"]["Claude"]["renova_sessao"], "01h00")
+        self.assertEqual(estado["sondas"]["Claude"]["renova_sessao_epoch"], 200)
