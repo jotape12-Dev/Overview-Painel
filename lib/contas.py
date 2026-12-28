@@ -105,25 +105,46 @@ def agentes_da_conta(conta, mapa):
     return [v for v in mapa["agentes"] if v["nome"] in nomes and v.get("ferramenta") == ferramenta]
 
 
+def _provider_id_da_conta(conta):
+    ident = conta.get("id") or ""
+    if ident.startswith("maestri:"):
+        return ident[len("maestri:"):] or None
+    return None
+
+
+def _usa_identidade_de_provedor(conta, mapa):
+    pid = _provider_id_da_conta(conta)
+    if not pid:
+        return False
+    agentes = (mapa or {}).get("agentes") or []
+    return any("conta_provider_id" in v for v in agentes)
+
+
 def janelas_da_conta(conta, mapa):
     """As janelas de cota desta conta, por grupo do painel, na ordem dos cards.
 
     {grupo: {"rotulo": sufixo ou None, "5h": janela|None, "semana": janela|None, "so_semana": bool}}
-    A janela é a do pool da CLI ({used_percent, remaining_percent, resets_at, window_minutes}) ou
-    None quando a CLI não trouxe. No Antigravity, cada conta tem dois grupos (Gemini e Claude/GPT);
-    no Claude, a semanal por modelo (Fable) vira um grupo só de semanal.
+    Quando o mapa vem do time real (`conta_provider_id`), as chaves usam o `provider_id` estável
+    da conta com o modelo/pool acrescentado depois (ex.: `account-1111 · Gemini`), sem nunca
+    derivar chave do rótulo.
     """
     vs = agentes_da_conta(conta, mapa)
     pools = {p.get("id"): p for p in (conta.get("pools") or []) if isinstance(p, dict)}
     grupos = {}
+    usa_pid = _usa_identidade_de_provedor(conta, mapa)
+    pid = _provider_id_da_conta(conta) if usa_pid else None
+
     if conta.get("harness") == "antigravity":
-        bases = []
-        for v in vs:
-            base = base_do_grupo(v["grupo_cota"])
-            if base not in bases:
-                bases.append(base)
-        if not bases:
-            bases = [conta.get("email") or NOME["antigravity"]]
+        if pid:
+            bases = [pid]
+        else:
+            bases = []
+            for v in vs:
+                base = base_do_grupo(v["grupo_cota"])
+                if base not in bases:
+                    bases.append(base)
+            if not bases:
+                bases = [conta.get("email") or NOME["antigravity"]]
         for base in bases:
             for sufixo, pool in POOL_DO_SUFIXO:
                 p = pools.get(pool) or {}
@@ -131,14 +152,17 @@ def janelas_da_conta(conta, mapa):
                                                        "semana": p.get("weekly"), "so_semana": False}
         return grupos
     principal = next(iter(conta.get("pools") or []), None) or {}
-    chaves = []
-    for v in vs:
-        if v["grupo_cota"] not in chaves:
-            chaves.append(v["grupo_cota"])
-    if not chaves and conta.get("harness") == "codex" and re.fullmatch(r"Codex \d+", conta.get("email") or ""):
-        chaves = [conta["email"]]       # conta sem terminal: o card leva o nome dela, sem misturar com a outra
-    if not chaves:
-        chaves = [NOME.get(conta.get("harness"), "conta")]
+    if pid:
+        chaves = [pid]
+    else:
+        chaves = []
+        for v in vs:
+            if v["grupo_cota"] not in chaves:
+                chaves.append(v["grupo_cota"])
+        if not chaves and conta.get("harness") == "codex" and re.fullmatch(r"Codex \d+", conta.get("email") or ""):
+            chaves = [conta["email"]]       # conta sem terminal: o card leva o nome dela, sem misturar com a outra
+        if not chaves:
+            chaves = [NOME.get(conta.get("harness"), "conta")]
     for grupo in chaves:
         grupos[grupo] = {"rotulo": None, "5h": principal.get("five_hour"), "semana": principal.get("weekly"),
                          "so_semana": False}
@@ -146,7 +170,8 @@ def janelas_da_conta(conta, mapa):
     for v in vs:
         modelo = v.get("semanal_do_modelo")
         if modelo:
-            grupo = "%s · %s" % (v["grupo_cota"], modelo)
+            base_escopo = pid or v["grupo_cota"]
+            grupo = "%s · %s" % (base_escopo, modelo)
             if grupo not in grupos:
                 grupos[grupo] = {"rotulo": modelo, "5h": None, "semana": escopos.get(modelo), "so_semana": True}
     return grupos
@@ -210,17 +235,27 @@ def cartoes(foto, mapa, grupos_do_painel, agora, leituras=None):
     vem da CLI quando ela tem a conta; senão, da última leitura que a trouxe.
     """
     lista = []
-    for conta in sorted(_sem_fantasmas((foto or {}).get("accounts") or []), key=lambda c: _posicao(c, mapa)):
+    contas_validas = sorted(_sem_fantasmas((foto or {}).get("accounts") or []), key=lambda c: _posicao(c, mapa))
+    # Quando duas contas distintas compartilham o mesmo rótulo de grupo (ex.: login padrão "Codex" e conta
+    # explícita "Codex"), cada card usa a própria janela da CLI para não misturar as barras.
+    contagem_grupos = {}
+    janelas_por_conta = []
+    for conta in contas_validas:
+        janelas = janelas_da_conta(conta, mapa)
+        janelas_por_conta.append(janelas)
+        for g in janelas:
+            contagem_grupos[g] = contagem_grupos.get(g, 0) + 1
+    for conta, janelas in zip(contas_validas, janelas_por_conta):
         harness = conta.get("harness")
         vs = agentes_da_conta(conta, mapa)
         titular = vs[0] if len(vs) == 1 else {}
         leitura = (leituras or {}).get(titular.get("nome"), {})
-        janelas = janelas_da_conta(conta, mapa)
         observado = conta.get("observed_at") if isinstance(conta.get("observed_at"), (int, float)) else None
         barras = []
         sem_rotulo = [g for g, jj in janelas.items() if not jj["rotulo"]]
         for grupo, j in janelas.items():
-            g = grupos_do_painel.get(grupo) if isinstance(grupos_do_painel, dict) else None
+            compartilhado = contagem_grupos.get(grupo, 0) > 1
+            g = None if compartilhado else (grupos_do_painel.get(grupo) if isinstance(grupos_do_painel, dict) else None)
             g = g if isinstance(g, dict) else {}
             for tipo in ("5h", "semana"):
                 if tipo == "5h" and j.get("so_semana"):
@@ -255,7 +290,10 @@ def cartoes(foto, mapa, grupos_do_painel, agora, leituras=None):
                 barra["provisorio"] = nao_comecou or (mesma_consulta and janela.get("resets_at") is not None
                     and janela_provisoria(barra["usado_pct"], barra["renova_epoch"], observado, barra["janela_min"]))
                 barras.append(barra)
-        titulo = base_do_grupo(next(iter(janelas))) if janelas else NOME.get(harness, "conta")
+        if _usa_identidade_de_provedor(conta, mapa):
+            titulo = conta.get("email") or NOME.get(harness, "conta")
+        else:
+            titulo = base_do_grupo(next(iter(janelas))) if janelas else NOME.get(harness, "conta")
         lista.append({
             "id": conta.get("id"),
             "ferramenta": FERRAMENTA.get(harness, harness),
@@ -265,8 +303,8 @@ def cartoes(foto, mapa, grupos_do_painel, agora, leituras=None):
             "plano": conta.get("plan"),
             "agentes": [v["nome"] for v in vs],
             "terminais": list(conta.get("terminals") or []),
-            "modelo": conta.get("model") or leitura.get("modelo") or titular.get("modelo"),
-            "esforco": conta.get("effort") or leitura.get("esforco") or titular.get("esforco"),
+            "modelo": conta.get("model") or leitura.get("modelo"),
+            "esforco": conta.get("effort") or leitura.get("esforco"),
             "consultando": bool(conta.get("querying")),
             "erro": conta.get("error"),
             "erro_detalhe": conta.get("error_detail"),

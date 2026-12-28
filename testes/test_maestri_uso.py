@@ -33,7 +33,7 @@ STATUS = {"providers": [
     {"id": "account-aaa", "name": "AGYX5 - chicle...", "state": "ready", "lastSuccessAt": OK, "meters": [
         {"id": "g", "label": "Gemini Models", "windows": [janela("Sessão", 18000, 30), janela("Semanal", 604800, 54)]},
         {"id": "t", "label": "Claude and GPT models", "windows": [janela("Sessão", 18000, 0), janela("Semanal", 604800, 0)]}]},
-    {"id": "account-bbb", "name": "AGYX3 - jotapealb...", "state": "failed", "meters": []},
+    {"id": "account-bbb", "name": "AGYX3 - conta-ex...", "state": "failed", "meters": []},
     {"id": "account-unused", "name": "agyx4 - exemplo", "state": "ready", "meters": []},
 ]}
 MAPA = {"workspace": "FRILA", "agentes": [

@@ -57,9 +57,16 @@ def salvar(estado, caminho):
 def grupo_de(v, lido):
     """O grupo de cota do terminal. Sem grupo no mapa, cada um é o seu próprio grupo.
 
-    No Antigravity a cota é a do grupo do modelo em uso: se a tela mostra um modelo do outro
-    grupo (um ajudante rodando Gemini), vale o que a tela mostra.
+    Quando `conta_provider_id` está presente (time real dos workspaces), a identidade estável é o
+    próprio `provider_id`, e o modelo/pool (ex.: Gemini, Claude/GPT) é acrescentado depois dela,
+    sem nunca derivar a chave do rótulo da conta.
     """
+    provider_id = v.get("conta_provider_id")
+    if provider_id:
+        if v.get("ferramenta") == "agy":
+            pool = lido.get("grupo_cota") or "Gemini"
+            return "%s · %s" % (provider_id, pool)
+        return provider_id
     grupo = v.get("grupo_cota") or v["nome"]
     if v.get("ferramenta") == "agy" and lido.get("grupo_cota") and " · " in grupo:
         grupo = grupo.rsplit(" · ", 1)[0] + " · " + lido["grupo_cota"]

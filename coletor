@@ -55,6 +55,7 @@ import sonda as modulo_sonda    # noqa: E402
 import prs as modulo_prs    # noqa: E402
 import contas as modulo_contas    # noqa: E402
 import fila as modulo_fila    # noqa: E402
+import maestri_time as modulo_time    # noqa: E402
 
 ESPERA_MAESTRI = 8
 ARQ_SONDA_DESLIGADA = comum.RAIZ / "sonda.desligada"
@@ -82,34 +83,91 @@ def descobrir_socket_maestri():
 IDADE_MAXIMA_SCROLLBACK_S = 120
 
 
-def tela_do_scrollback(nome):
-    """Fallback para ler a tela diretamente do scrollback do workspace do Maestri."""
+def resolver_scrollback_seguro(workspace_dir, scrollback_file):
+    """Confina o caminho real do scrollback dentro de <workspace_dir>/terminals/.
+
+    Rejeita caminhos absolutos/externos, travessia (..), a própria pasta terminals sendo symlink
+    e symlinks internos que escapem de terminals/ ou do workspace real.
+    """
+    if not isinstance(workspace_dir, str) or not workspace_dir.strip():
+        return None, "workspace do terminal desconhecido"
+    if not isinstance(scrollback_file, str) or not scrollback_file.strip():
+        return None, "scrollback ausente no workspace"
+    rel = Path(scrollback_file)
+    if rel.is_absolute():
+        return None, "scrollback fora da pasta terminals do workspace"
+    ws_real = Path(workspace_dir).resolve(strict=False)
+    terminals_bruto = ws_real / "terminals"
+    if terminals_bruto.is_symlink():
+        return None, "scrollback fora da pasta terminals do workspace"
+    terminals_dir = terminals_bruto.resolve(strict=False)
+    if terminals_dir == ws_real or not terminals_dir.is_relative_to(ws_real):
+        return None, "scrollback fora da pasta terminals do workspace"
+    candidato = (terminals_dir / rel).resolve(strict=False)
+    if (candidato == terminals_dir or not candidato.is_relative_to(terminals_dir)
+            or not candidato.is_relative_to(ws_real)):
+        return None, "scrollback fora da pasta terminals do workspace"
+    if not candidato.is_file():
+        return None, "arquivo de scrollback não encontrado no workspace"
+    return candidato, None
+
+
+def configurar_ambiente_maestri():
+    """Garante MAESTRI_SOCKET e PATH da CLI antes da primeira chamada a `maestri`."""
+    descobrir_socket_maestri()
+    if not shutil.which("maestri") and os.environ.get("MAESTRI_CLI"):
+        cli_dir = os.path.dirname(os.environ["MAESTRI_CLI"])
+        if cli_dir and cli_dir not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = cli_dir + os.pathsep + os.environ.get("PATH", "")
+
+
+def tela_do_scrollback(nome, terminal_maestri=None, workspace_dir=None, node_id=None, ferramenta=None):
+    """Lê a tela exclusivamente do scrollback do nó confirmado na hora da leitura.
+
+    Re-lê `<workspace_dir>/workspace.json`, exige `node_id` e o terminal esperado (nome bruto e
+    ferramenta), e usa apenas o `scrollbackFile` do nó atual dentro de `terminals/` confinado —
+    nunca um caminho salvo previamente e sem fallback por nome em outros workspaces.
+    """
+    if not workspace_dir:
+        return None, "terminal sem vínculo de workspace/nó para scrollback"
+    if not node_id:
+        return None, "terminal sem node_id verificável no workspace"
     try:
-        import glob
-        for ws in glob.glob(os.path.expanduser("~/.maestri/workspaces/*")):
-            ws_file = os.path.join(ws, "workspace.json")
-            if not os.path.exists(ws_file):
-                continue
-            with open(ws_file, encoding="utf-8") as f:
-                data = json.load(f)
-            p = data.get("payload", {})
-            for node in p.get("nodes", []):
-                t = node.get("content", {}).get("terminal", {}).get("_0")
-                if t and t.get("name") == nome:
-                    sbf = t.get("scrollbackFile")
-                    if sbf:
-                        sb_path = os.path.join(ws, "terminals", sbf)
-                        if os.path.exists(sb_path):
-                            # O Maestri só grava o scrollback de vez em quando; um arquivo velho mostra uma tela que já não existe.
-                            idade = time.time() - os.path.getmtime(sb_path)
-                            if idade > IDADE_MAXIMA_SCROLLBACK_S:
-                                return None, "scrollback de %d min atrás; um terminal não lê a si mesmo (rode o coletor em outro terminal ligado a este)" % (idade // 60)
-                            with open(sb_path, encoding="utf-8") as sbf_file:
-                                lines = json.load(sbf_file)
-                            return "\n".join(item.get("text", "") for item in lines), None
+        ws_file = Path(workspace_dir) / "workspace.json"
+        if not ws_file.is_file():
+            return None, "workspace.json ausente no workspace"
+        data = json.loads(ws_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None, "workspace.json ilegível"
+        payload = data.get("payload")
+        if not isinstance(payload, dict) or not isinstance(payload.get("nodes"), list):
+            return None, "workspace.json sem lista de nós"
+        achado = None
+        for node in payload["nodes"]:
+            if isinstance(node, dict) and node.get("id") == node_id:
+                achado = ((node.get("content") or {}).get("terminal") or {}).get("_0")
+                break
+        if not isinstance(achado, dict):
+            return None, "nó do terminal removido ou ausente no workspace"
+        if terminal_maestri is not None and str(achado.get("name") or "").strip() != str(terminal_maestri).strip():
+            return None, "nó do terminal substituído no workspace"
+        if ferramenta is not None:
+            ferr_atual = modulo_time.FERRAMENTA_DO_AGENT_TYPE.get(achado.get("agentType"))
+            if ferr_atual != ferramenta:
+                return None, "nó do terminal substituído por outro tipo no workspace"
+        sbf = achado.get("scrollbackFile")
+        sb_path, motivo = resolver_scrollback_seguro(workspace_dir, sbf)
+        if motivo:
+            return None, motivo
+        idade = time.time() - sb_path.stat().st_mtime
+        if idade > IDADE_MAXIMA_SCROLLBACK_S:
+            return None, "scrollback de %d min atrás; sem leitura recente do nó" % (idade // 60)
+        lines = json.loads(sb_path.read_text(encoding="utf-8"))
+        if not isinstance(lines, list):
+            return None, "scrollback em formato inválido"
+        return "\n".join(item.get("text", "") for item in lines if isinstance(item, dict)), None
     except Exception as erro:
         return None, "scrollback inacessível: %s" % erro
-    return None, "terminal não encontrado nos workspaces do Maestri"
 
 
 IDADE_MAXIMA_ESPELHO_S = 60
@@ -130,6 +188,7 @@ def tela_do_espelho(nome):
 
 def nome_em_outro_workspace(nome):
     """'Nome @ Workspace', como o `maestri list` escreve um terminal ligado de outro workspace; None se não houver um único."""
+    configurar_ambiente_maestri()
     try:
         p = subprocess.run(["maestri", "list"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ESPERA_MAESTRI)
@@ -145,24 +204,30 @@ def nome_em_outro_workspace(nome):
     return achados.pop() if len(achados) == 1 else None
 
 
-def tela_do_maestri(nome):
-    """(texto, None) ou (None, motivo)."""
-    descobrir_socket_maestri()
-    if not shutil.which("maestri") and os.environ.get("MAESTRI_CLI"):
-        cli_dir = os.path.dirname(os.environ["MAESTRI_CLI"])
-        if cli_dir and cli_dir not in os.environ.get("PATH", "").split(os.pathsep):
-            os.environ["PATH"] = cli_dir + os.pathsep + os.environ.get("PATH", "")
+def tela_do_maestri(nome, terminal_maestri=None, workspace=None, workspace_dir=None, node_id=None,
+                    ferramenta=None, nome_curto=None):
+    """(texto, None) ou (None, motivo).
 
+    Para agentes descobertos via workspace (`workspace_dir` presente): usa exclusivamente o
+    scrollback do nó confirmado na hora da leitura (re-lendo workspace.json e confinando em
+    `terminals/`). Não usa `maestri check`, `maestri list` nem espelho por nome.
+    """
+    if workspace_dir:
+        return tela_do_scrollback(
+            nome_curto or nome,
+            terminal_maestri=terminal_maestri,
+            workspace_dir=workspace_dir,
+            node_id=node_id,
+            ferramenta=ferramenta,
+        )
+
+    configurar_ambiente_maestri()
+    base = nome_curto or nome
     motivo_check = None
     try:
-        p = subprocess.run(["maestri", "check", nome], stdin=subprocess.DEVNULL,
+        p = subprocess.run(["maestri", "check", base], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=ESPERA_MAESTRI)
         saida = p.stdout.decode("utf-8", "replace")
-        outro = nome_em_outro_workspace(nome) if p.returncode != 0 else None
-        if outro:
-            p = subprocess.run(["maestri", "check", outro], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=ESPERA_MAESTRI)
-            saida = p.stdout.decode("utf-8", "replace")
         if p.returncode == 0:
             return saida, None
         if saida.startswith("maestri: No connection"):
@@ -180,20 +245,12 @@ def tela_do_maestri(nome):
     except OSError as erro:
         motivo_check = "maestri check não rodou: %s" % erro
 
-    # Um terminal não lê a si mesmo. O terminal "Espelho" (ligado a ele pelo Maestri) grava a tela dele em
-    # espelho/<nome>.txt a cada 10 s; vale se for recente.
-    texto_es, motivo_es = tela_do_espelho(nome)
+    texto_es, motivo_es = tela_do_espelho(base)
     if texto_es is not None:
         return texto_es, None
     if motivo_es:
         motivo_check = motivo_es
-
-    # Se o maestri check não conseguir (ex.: falta de corda direta no canvas ou lendo a si mesmo), tenta scrollback
-    texto_sb, motivo_sb = tela_do_scrollback(nome)
-    if texto_sb is not None:
-        return texto_sb, None
-
-    return None, motivo_check or motivo_sb
+    return None, motivo_check
 
 
 def tela_de_arquivo(pasta, nome):
@@ -208,7 +265,15 @@ def ler_agente(v, pasta_das_telas):
     if pasta_das_telas:
         texto, motivo = tela_de_arquivo(pasta_das_telas, v["nome"])
     else:
-        texto, motivo = tela_do_maestri(v["nome"])
+        texto, motivo = tela_do_maestri(
+            v["nome"],
+            terminal_maestri=v.get("terminal_maestri"),
+            workspace=v.get("workspace"),
+            workspace_dir=v.get("workspace_dir"),
+            node_id=v.get("node_id"),
+            ferramenta=v.get("ferramenta"),
+            nome_curto=v.get("nome_curto"),
+        )
     if motivo:
         return leitor.sem_leitura(v["ferramenta"], motivo)
     try:
@@ -337,15 +402,18 @@ def missao_do_quadro(item):
 
 
 def missao_velha(missao, momento):
-    """Missão que ninguém mexe há mais de MISSAO_VALIDADE_S não diz o que o agente faz agora: sai da tela.
+    """Missão sem data própria legível ou sem edição há mais de MISSAO_VALIDADE_S não aparece como atual.
 
-    O quadro.json não é alterado (o registro fica); só a página deixa de afirmar o que ficou velho. Sem
-    `editado_em` legível (edição à mão), vale como estava.
+    O quadro.json e o fila.json não são alterados (o registro fica); só a página deixa de afirmar o que
+    ficou velho ou sem timestamp comprovado.
     """
+    bruto = missao.get("editado_em") if isinstance(missao, dict) else None
+    if not isinstance(bruto, str) or not bruto.strip():
+        return True
     try:
-        editado = datetime.fromisoformat((missao.get("editado_em") or "").replace("Z", "+00:00"))
+        editado = datetime.fromisoformat(bruto.replace("Z", "+00:00"))
     except ValueError:
-        return False
+        return True
     if editado.tzinfo is None:
         editado = editado.astimezone()
     return (momento - editado).total_seconds() > MISSAO_VALIDADE_S
@@ -439,7 +507,9 @@ def montar(mapa, leituras, estado_prs, cotas_da_passada, fio_da_sonda, args, fot
     bloco_fila = modulo_fila.para_a_pagina(
         nomes, modulo_fila.acompanhar_ociosos(OCIOSO_DESDE, leituras, momento.timestamp()), itens,
         {r["nome"] for r in mapa["repos"]}, sem_prs)
-    missoes.update(modulo_fila.missoes_da_fila(bloco_fila, nomes))
+    for nome, m in modulo_fila.missoes_da_fila(bloco_fila, nomes, momento=momento, validade_s=MISSAO_VALIDADE_S).items():
+        if not missao_velha(m, momento):
+            missoes[nome] = m
 
     agentes = []
     for v in mapa["agentes"]:
@@ -448,9 +518,9 @@ def montar(mapa, leituras, estado_prs, cotas_da_passada, fio_da_sonda, args, fot
             "nome": v["nome"],
             "ferramenta": v["ferramenta"],
             "ferramenta_nome": NOME_DA_FERRAMENTA.get(v["ferramenta"], v["ferramenta"]),
-            "modelo": lido["modelo"] or v.get("modelo"),
+            "modelo": lido["modelo"] or None,
             "modelo_lido_da_tela": bool(lido["modelo"]),
-            "esforco": lido["esforco"] or v.get("esforco"),
+            "esforco": lido["esforco"] or None,
             "conta": v.get("conta"),
         }
         for campo in ("leitura", "motivo", "estado", "estado_bruto", "trabalhando_ha", "ultima_resposta_as",
@@ -553,7 +623,36 @@ def foto_das_contas(contas, estado_cotas, mapa, args):
     return foto
 
 
+def atualizar_agentes_reais(mapa, pasta_workspaces=None, arquivo_status=None):
+    """Recarrega a lista de agentes dos workspaces reais do Maestri (sem reintroduzir agents.json).
+
+    Snapshot válido vazio limpa mapa['agentes'] para [] (e zera os usuários dos cards).
+    Erro de coleta devolve o motivo e preserva a lista anterior (nunca agents.json).
+    """
+    agentes, erro = modulo_time.descobrir_agentes(
+        pasta_workspaces=pasta_workspaces,
+        arquivo_status=arquivo_status,
+    )
+    if erro is None:
+        mapa["agentes"] = agentes
+        mapa["erro_time"] = None
+    else:
+        mapa["erro_time"] = erro
+    return mapa, erro
+
+
 def passada(mapa, estado_prs, estado_cotas, fio_da_sonda, ultimas, args, contas=None):
+    if not args.telas:
+        _, erro_time = atualizar_agentes_reais(mapa)
+        if erro_time:
+            print("%s  time: ERRO: %s" % (time.strftime("%H:%M:%S"), erro_time), file=sys.stderr, flush=True)
+        ativos = {v["nome"] for v in mapa["agentes"]}
+        for nome in list(ultimas):
+            if nome not in ativos:
+                ultimas.pop(nome, None)
+        for nome in list(OCIOSO_DESDE):
+            if nome not in ativos:
+                OCIOSO_DESDE.pop(nome, None)
     estado_prs.atualizar_se_for_hora(args.intervalo_prs, esperar=args.uma_vez)
     foto_contas = foto_das_contas(contas, estado_cotas, mapa, args)
     sonda = fio_da_sonda.sonda
@@ -688,6 +787,9 @@ def main():
         args.estado = str(comum.RAIZ / "estado.json")
 
     mapa = comum.carregar_mapa()
+    if not args.telas:
+        # Nunca reintroduzir a lista estática de agents.json no modo real: começa vazio e lê dos workspaces.
+        mapa["agentes"] = []
     estado_prs = EstadoDosPrs(mapa, consultar=not args.sem_gh)
     estado_cotas = cotas.carregar(args.estado) if args.estado else cotas.estado_vazio()
     # A sonda manda teclas a terminais de verdade: só com --com-sonda, e nunca com telas de arquivo

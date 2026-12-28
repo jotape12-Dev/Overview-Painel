@@ -8,6 +8,7 @@ fila com o que o coletor já lê: nada aqui altera a fila sozinho.
 import fcntl
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import comum
@@ -148,11 +149,13 @@ def para_a_pagina(nomes_dos_agentes, ocioso_ha, itens_prs, repos_lidos, sem_prs=
             tarefa = {
                 "id": t["id"],
                 "titulo": _seguro(t["titulo"], MAX_TITULO) or "(sem título)",
+                "editado_em": t.get("editado_em") or t.get("atualizada_em"),
                 "pr": {"repo": pr["repo"], "numero": pr["numero"], "url": achado and achado.get("url")} if pr else None,
                 "etapas": [{"nome": _seguro(e["nome"], MAX_ETAPA), "estado": e["estado"],
                             "quem": _seguro(e.get("quem"), comum.MAX_QUEM),
                             "esperando": _seguro(e.get("esperando"), comum.MAX_QUEM),
-                            "nota": _seguro(e.get("nota"), MAX_NOTA)} for e in t["etapas"]],
+                            "nota": _seguro(e.get("nota"), MAX_NOTA),
+                            "editado_em": e.get("editado_em") or e.get("atualizada_em")} for e in t["etapas"]],
                 "avisos": _avisos(t, agentes, ocioso_ha, prs, repos_lidos, sem_prs),
             }
             (agora if iniciada(t) else depois).append(tarefa)
@@ -162,8 +165,24 @@ def para_a_pagina(nomes_dos_agentes, ocioso_ha, itens_prs, repos_lidos, sem_prs=
                 "editado_em": None, "agora": [], "depois": []}
 
 
-def missoes_da_fila(fila_pronta, nomes_dos_agentes):
-    """{agente: missão} das etapas em andamento ou em espera: dispensa anotar a missão à parte."""
+def _timestamp_valido_e_fresco(editado_em, momento, validade_s):
+    if not isinstance(editado_em, str) or not editado_em.strip():
+        return False
+    try:
+        dt = datetime.fromisoformat(editado_em.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return (momento - dt).total_seconds() <= validade_s
+
+
+def missoes_da_fila(fila_pronta, nomes_dos_agentes, momento=None, validade_s=24 * 3600):
+    """{agente: missão} das etapas em andamento ou em espera: dispensa anotar a missão à parte.
+
+    Quando `momento` é informado, descarta etapas/tarefas sem timestamp próprio válido ou vencidas
+    ANTES de escolher a missão de cada agente, permitindo que uma tarefa recente seguinte vença.
+    """
     agentes = {comum.slug(n): n for n in nomes_dos_agentes}
     missoes = {}
     for estado in ("fazendo", "esperando"):     # o que está sendo feito vale antes do que espera
@@ -172,12 +191,15 @@ def missoes_da_fila(fila_pronta, nomes_dos_agentes):
                 nome = agentes.get(comum.slug(e["quem"] or ""))
                 if e["estado"] != estado or not nome or nome in missoes:
                     continue
+                editado_em = e.get("editado_em") or t.get("editado_em")
+                if momento is not None and not _timestamp_valido_e_fresco(editado_em, momento, validade_s):
+                    continue
                 numero = "#%d · " % t["pr"]["numero"] if t["pr"] and "#%d" % t["pr"]["numero"] not in t["titulo"] else ""
                 missoes[nome] = {
                     "texto": "%s%s — %s" % (numero, t["titulo"], e["nome"]),
                     "situacao": "trabalhando" if estado == "fazendo" else "esperando",
                     "esperando": e["esperando"], "previsao": None, "previsao_em": None,
-                    "frente": None, "editado_em": fila_pronta["editado_em"],
+                    "frente": None, "editado_em": editado_em,
                 }
     return missoes
 

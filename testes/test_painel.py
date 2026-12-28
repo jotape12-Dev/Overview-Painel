@@ -88,7 +88,7 @@ class Coletor(ComPastaTemporaria):
         self.assertIn("agente-01.txt", fury["motivo"])
         for campo in ("contexto_pct", "sessao_5h_pct", "semanal_pct", "atividade"):
             self.assertIsNone(fury[campo], campo)
-        self.assertEqual(fury["modelo"], "Opus 5.5")    # o modelo do mapa continua aparecendo
+        self.assertIsNone(fury["modelo"])    # modelo nunca vem do mapa/agents.json; só quando lido da tela
         self.assertFalse(fury["modelo_lido_da_tela"])
 
     def test_pasta_de_telas_vazia_nao_derruba(self):
@@ -110,7 +110,7 @@ class Coletor(ComPastaTemporaria):
         por_nome = {v["nome"]: v for v in dados["agentes"]}
         self.assertEqual(por_nome["Agente 02"]["missao"]["texto"], "Missão fresca")
         self.assertIsNone(por_nome["Agente 03"]["missao"])
-        self.assertEqual(por_nome["Agente 04"]["missao"]["texto"], "Sem data legível")   # sem data legível: vale como estava
+        self.assertIsNone(por_nome["Agente 04"]["missao"])   # sem data legível não é tratada como atividade recente
         self.assertEqual(self.ler_quadro()["missoes"]["Agente 03"]["missao"], "Missão velha")   # o registro não é apagado
 
     def test_dados_js_tem_o_mesmo_conteudo_e_nao_sobra_temporario(self):

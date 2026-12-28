@@ -550,8 +550,9 @@ var ROTULO_ESTADO = { trabalhando: "Trabalhando", ocioso: "Ocioso", indeterminad
 var ROTULO_CI = { passou: ["✓", "passou"], rodando: ["◐", "rodando"], falhou: ["✕", "falhou"], sem_ci: ["", "sem CI"] };
 
 function celAgente(v) {     /* nome e modelo; conta, plano e e-mail ficam nos cards de cota */
-  var modelo = v.modelo ? String(v.modelo).replace(/^[\s\u2500-\u257f-]+/, "").replace(/\s*\([^)]*\)\s*$/, "") + (v.esforco && v.ferramenta === "codex" ? " " + v.esforco : "") : "";
-  var dica = [v.ferramenta_nome, modelo, v.esforco ? "esforço " + v.esforco : "", v.conta].filter(Boolean).join(" · ");
+  var modeloLido = v.modelo_lido_da_tela && v.modelo ? String(v.modelo).replace(/^[\s\u2500-\u257f-]+/, "").replace(/\s*\([^)]*\)\s*$/, "") + (v.esforco && v.ferramenta === "codex" ? " " + v.esforco : "") : "";
+  var modelo = modeloLido || "não lido";
+  var dica = [v.ferramenta_nome, modelo, modeloLido && v.esforco ? "esforço " + v.esforco : "", v.conta].filter(Boolean).join(" · ");
   return '<div class="nome" title="' + esc(dica) + '">' + esc(v.nome) + "</div>" +
          '<div class="sub" title="' + esc(dica) + '">' + esc([v.ferramenta_nome, modelo].filter(Boolean).join(" · ")) + "</div>";
 }

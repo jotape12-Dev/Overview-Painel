@@ -119,8 +119,8 @@ def _conta(provedor, mapa, agora):
         harness, rotulo, pools = "claude", "Claude", _pools_claude_codex(provedor)
     elif ident == "codex":
         harness, rotulo, pools = "codex", "Codex", _pools_claude_codex(provedor)
-    elif ident.startswith("account-") and _codex_extra(nome):
-        harness, rotulo, pools = "codex", _codex_extra(nome), _pools_claude_codex(provedor)
+    elif ident.startswith("account-") and (nome.strip().lower() == "codex" or _codex_extra(nome)):
+        harness, rotulo, pools = "codex", (_codex_extra(nome) or "Codex"), _pools_claude_codex(provedor)
     elif ident == "antigravity" or ident.startswith("account-"):
         numero = _numero_agy(nome)
         if not numero:
@@ -129,16 +129,22 @@ def _conta(provedor, mapa, agora):
     else:
         return None
     ferramenta = FERRAMENTA[harness]
-    if harness == "antigravity":
-        terminais = [v["nome"] for v in mapa["agentes"]
-                     if v.get("ferramenta") == ferramenta and v.get("exibir_na_conta", True)
-                     and _numero_agy(v.get("grupo_cota")) == rotulo]
-        # Sem terminal ligado a ela a conta entra do mesmo jeito: a cota é da conta, não do terminal.
-    else:
-        terminais = [v["nome"] for v in mapa["agentes"] if v.get("ferramenta") == ferramenta]
-        if harness == "codex":      # cada terminal fica na conta que o grupo_cota dele nomeia
-            terminais = [v["nome"] for v in mapa["agentes"] if v.get("ferramenta") == ferramenta
-                         and (_codex_extra((v.get("grupo_cota") or "").split(" · ")[0]) or "Codex") == rotulo]
+    terminais = []
+    for v in mapa["agentes"]:
+        if v.get("ferramenta") != ferramenta or not v.get("exibir_na_conta", True):
+            continue
+        if "conta_provider_id" in v:
+            # Time real descoberto dos workspaces: vincula estritamente pelo provider_id resolvido.
+            if v["conta_provider_id"] == ident:
+                terminais.append(v["nome"])
+        elif harness == "antigravity":
+            if _numero_agy(v.get("grupo_cota")) == rotulo:
+                terminais.append(v["nome"])
+        elif harness == "codex":
+            if (_codex_extra((v.get("grupo_cota") or "").split(" · ")[0]) or "Codex") == rotulo:
+                terminais.append(v["nome"])
+        else:
+            terminais.append(v["nome"])
     observado = _epoch(provedor.get("lastSuccessAt"))
     janelas = [p.get(k) for p in pools for k in ("five_hour", "weekly")]
     vencida = any(j and j.get("resets_at") is not None and j["resets_at"] <= agora for j in janelas)
@@ -175,13 +181,6 @@ def foto(mapa, arquivo=None, agora=None, diretas=None):
         return {"workspace": {}, "accounts": [], "discovery_error": "status do Maestri ilegível"}
     contas = []
     provedores = [p for p in dados.get("providers") or [] if p.get("enabled", True)]
-    # Se há uma conta Codex adicionada no Maestri com o nome "Codex", é ela que o time usa:
-    # ela toma o lugar do login padrão (id "codex").
-    propria = next((p for p in provedores if (p.get("id") or "").startswith("account-")
-                    and (p.get("name") or "").strip().lower() == "codex"), None)
-    if propria is not None:
-        provedores = [dict(p, id="codex") if p is propria else p
-                      for p in provedores if p.get("id") != "codex"]
     for provedor in provedores:
         provedor = _com_leitura_direta(provedor, diretas)
         conta = _conta(provedor, mapa, agora)

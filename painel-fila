@@ -103,6 +103,7 @@ def achar_etapa(tarefa, n):
 
 def mudar(etapa, estado):
     etapa["estado"] = estado
+    etapa["editado_em"] = comum.iso(comum.agora())
     if estado != "esperando":
         etapa.pop("esperando", None)
     if estado == "feita":
@@ -181,7 +182,7 @@ def main():
             if any(t["titulo"] == titulo for t in fila["tarefas"]):
                 raise comum.ErroDeEntrada("já existe uma tarefa com esse título.")
             ident = max([fila["proximo_id"]] + [t["id"] + 1 for t in fila["tarefas"]])
-            tarefa = {"id": ident, "titulo": titulo, "etapas": etapas}
+            tarefa = {"id": ident, "titulo": titulo, "etapas": etapas, "editado_em": comum.iso(comum.agora())}
             if pr:
                 tarefa["pr"] = pr
             fila["proximo_id"] = ident + 1
@@ -202,6 +203,7 @@ def main():
                     mudar(proxima, "fazendo")
                 elif not atuais:
                     raise comum.ErroDeEntrada("não há etapa a avançar; use concluir.")
+                t["editado_em"] = comum.iso(comum.agora())
                 return t
         elif comando == "marcar":
             n = numero(resto[1], "etapa")
@@ -228,6 +230,7 @@ def main():
                     e.pop("nota", None)
                     if nota:
                         e["nota"] = nota
+                t["editado_em"] = comum.iso(comum.agora())
                 return t
         elif comando == "etapa":
             nova = interpretar_etapa(resto[1], mapa)
